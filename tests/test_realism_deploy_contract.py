@@ -1478,11 +1478,11 @@ def test_studio_v2_exception_rejects_drift(monkeypatch, changed_payload):
     assert not module.reviewed_studio_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STUDIO_V2_HEAD)
 
 
-# 2026-11-13: c941c6e renamed two hashed assets, so the live checkout's deployed path set is no longer
+# 2026-11-13: ca39edc renamed two hashed assets, so the live checkout's deployed path set is no longer
 # feeadca's. The feeadca exception is checked against feeadca's own path set.
 FEEADCA_ASSET_RENAMES = {
-    'static/assets/accretion-layout.b79eff64a241.js': 'static/assets/accretion-layout.a830549b14d2.js',
-    'static/assets/main.a81484f9b21f.js': 'static/assets/main.e35a598eb5ca.js',
+    'static/assets/accretion-layout.c480da51d1a8.js': 'static/assets/accretion-layout.a830549b14d2.js',
+    'static/assets/main.1e3cca45d737.js': 'static/assets/main.e35a598eb5ca.js',
 }
 
 
@@ -1634,7 +1634,7 @@ def test_studio_bugfix_exception_limits_followup_changes_to_review_paths(monkeyp
     assert len(checked) == 1
 
 
-IMAGE_RETRY_HEAD = 'c941c6ee454000ab4bcf929664eb3968c0aa74ae'
+IMAGE_RETRY_HEAD = 'ca39edc4d1c741762ae97a5379363036f9b1f084'
 
 
 def test_studio_image_retry_exception_accepts_the_exact_reviewed_payload():
@@ -1643,15 +1643,20 @@ def test_studio_image_retry_exception_accepts_the_exact_reviewed_payload():
     assert module.REVIEWED_STUDIO_IMAGE_RETRY_RUNTIME_SHA256 == (
         '9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679')
     assert module.REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256 == (
-        'ada987201e71b4e8091e85c9e6f6107711e2f827a730bfa012d6ff4fd1fd2afc')
+        '988d4b12bf45867dab7a6d8d8d22e38aa5c1c7a93db1e8e61ef4842de107a48a')
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STUDIO_IMAGE_RETRY_RELEASE_PATHS_SHA256 == (
-        'a5813ce2b53538c53f8c5b598685939f14687d10e26a402d67e044ca35994f07')
+        'b5008c42953306712bd05bbfb529c2c1ec62f658c5f9d11af8533679eb95bf14')
     assert module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
     assert not module.reviewed_studio_image_retry_patch('unreviewed-canary', IMAGE_RETRY_HEAD)
 
 
-@pytest.mark.parametrize('current', [STUDIO_V2_HEAD, STUDIO_BUGFIX_HEAD, 'HEAD', 'c941c6e', 'A' * 40, 'a' * 39, None])
+@pytest.mark.parametrize('current', [
+    STUDIO_V2_HEAD, STUDIO_BUGFIX_HEAD,
+    'c941c6ee454000ab4bcf929664eb3968c0aa74ae',  # superseded 415-as-gone business candidate
+    '00c38a2083263dd421c34435f8e68258538a114f',  # its unfinished registration
+    'HEAD', 'ca39edc', 'A' * 40, 'a' * 39, None,
+])
 def test_studio_image_retry_exception_rejects_old_or_noncanonical_commits(monkeypatch, current):
     module = load_module()
     monkeypatch.setattr(module, 'git_runtime_payload_sha256',

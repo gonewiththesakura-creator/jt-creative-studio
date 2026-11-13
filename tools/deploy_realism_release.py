@@ -2583,25 +2583,27 @@ def reviewed_studio_bugfix_patch(tested_commit, current_head):
         return False
 
 
-REVIEWED_STUDIO_IMAGE_RETRY_COMMIT = "c941c6ee454000ab4bcf929664eb3968c0aa74ae"
+REVIEWED_STUDIO_IMAGE_RETRY_COMMIT = "ca39edc4d1c741762ae97a5379363036f9b1f084"
 REVIEWED_STUDIO_IMAGE_RETRY_RUNTIME_SHA256 = "9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679"
-REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256 = "ada987201e71b4e8091e85c9e6f6107711e2f827a730bfa012d6ff4fd1fd2afc"
-REVIEWED_STUDIO_IMAGE_RETRY_RELEASE_PATHS_SHA256 = "a5813ce2b53538c53f8c5b598685939f14687d10e26a402d67e044ca35994f07"
+REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256 = "988d4b12bf45867dab7a6d8d8d22e38aa5c1c7a93db1e8e61ef4842de107a48a"
+REVIEWED_STUDIO_IMAGE_RETRY_RELEASE_PATHS_SHA256 = "b5008c42953306712bd05bbfb529c2c1ec62f658c5f9d11af8533679eb95bf14"
 
 
 def reviewed_studio_image_retry_patch(tested_commit, current_head):
-    """Accept only the reviewed c941c6e payload (owner: 上线, 2026-11-13).
+    """Accept only the reviewed ca39edc payload (owner: 上线, 2026-11-13).
 
-    c941c6e changes only the creator feed/library image error handling in
+    ca39edc changes only the creator feed/library image error handling in
     frontend/accretion-layout.js (and its rebuilt hashed asset, main entry and
     shell): a picture is "expired" and clearable only after the server answers
-    404/410/415; 503 media-capacity, 502, 401 and network errors are retried.
+    404/410; 503 media-capacity, 502, 401 and network errors are retried. A 415
+    means the preview is unavailable, so it never makes the original clearable.
+    This replaces the unfinished c941c6e registration, which misclassified 415.
     The native runtime bytes are identical to the live feeadca payload. This is
     an exact offline-review exception, not a new paid canary result.
 
     Same structure as reviewed_studio_bugfix_patch: pin the complete deployed
     path set plus runtime/frontend fingerprints, require every deployed byte to
-    equal c941c6e, and allow only review, test and documentation follow-ups.
+    equal ca39edc, and allow only review, test and documentation follow-ups.
     """
     if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
             or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
