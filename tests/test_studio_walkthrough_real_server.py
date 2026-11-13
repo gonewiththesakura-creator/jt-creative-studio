@@ -489,7 +489,7 @@ def test_creator_banner_sticks_pictures_zoom_and_broken_records_clear(browser, f
 
 # 2026-11-13: a batch that just finished loads all previews at once, and the server answers 503
 # ("media capacity busy") beyond two transfers per account. Those pictures used to be shown as
-# "图片已失效" and offered for clearing. Only a 404/410/415 means gone; busy answers are retried.
+# "图片已失效" and offered for clearing. Only a 404/410 means gone; busy answers are retried.
 def shown(page, picture, seconds=25):
     deadline = time.time() + seconds
     while time.time() < deadline:
@@ -544,6 +544,48 @@ def test_busy_preview_answers_are_retried_and_never_offered_for_clearing(browser
         expect(gone_card).to_have_attribute('data-expired', '1', timeout=10000)
         shown(page, fresh_card.locator('.history-thumbnail img'))
         expect(fresh_card).not_to_have_attribute('data-expired', '1')
+    finally:
+        context.close()
+
+
+def test_unavailable_preview_keeps_downloadable_original_out_of_clearable_records(browser, finished_site):
+    """A 415 can reject the preview format/dimensions while the original still exists."""
+    site = finished_site
+    context, page = sign_in(browser, site, site.member_code)
+    try:
+        submit_one(page, site)
+        expect(page.locator('.acc-shot img').first).to_be_visible(timeout=8000)
+        page.route('**/static/valid-original.preview.png', lambda route: route.fulfill(
+            status=415, content_type='application/json', body='{"error":"image preview unavailable"}'))
+        jobid = 'd' * 12
+        with site.panel._lock_jobs:
+            source = dict(site.panel._jobs[site.started[0]])
+            site.panel._jobs[jobid] = dict(
+                source, id=jobid, created=source['created'] + 5, membership_reserved=False,
+                images=[{'url': '/static/favicon.png', 'preview_url': '/static/valid-original.preview.png',
+                         'thumb_url': '/static/valid-original.preview.png', 'file': 'still-valid.png'}])
+        original = page.request.get(site.gateway.origin + '/static/favicon.png')
+        assert original.status == 200 and original.body()
+        page.reload()
+        expect(page.locator('#accountGate')).to_be_hidden(timeout=15000)
+
+        group = page.locator('.acc-group[data-job="%s"]' % jobid)
+        expect(group).to_contain_text('图片暂时加载不出来', timeout=10000)
+        expect(group).not_to_contain_text('图片已失效')
+        expect(group.get_by_role('button', name='重新加载', exact=True)).to_have_count(1)
+        expect(group.get_by_role('button', name='清除', exact=True)).to_have_count(0)
+        expect(page.locator('.acc-feed-tools')).to_be_hidden()
+
+        page.locator('#histOpen').first.click()
+        card = page.locator('#histList .history-card[data-job="%s"]' % jobid)
+        expect(card.locator('.history-thumbnail')).to_contain_text('图片暂时加载不出来', timeout=10000)
+        expect(card).not_to_have_attribute('data-expired', '1')
+        page.locator('#histOverlay .acc-lib-clear').click()
+        expect(page.locator('#histOverlay .acc-lib-clear')).to_be_enabled()
+        expect(card).to_be_visible()
+        with site.panel._lock_jobs:
+            assert not site.panel._jobs[jobid].get('history_cleared')
+        assert page.request.get(site.gateway.origin + '/static/favicon.png').status == 200
     finally:
         context.close()
 

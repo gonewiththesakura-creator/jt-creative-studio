@@ -132,8 +132,9 @@ function zoomable(root) {
 // 2026-11-13: an <img> error alone does not mean the file is gone. A just-finished batch loads all
 // its previews at once and the server answers 503 ("media capacity busy") beyond two per account,
 // which used to mark brand-new pictures "已失效" and offer to clear their records. Ask the server:
-// 404/410/415 means gone; anything else (503, 502, 401, network) is retried and never cleared.
-const GONE_STATUSES = new Set([404, 410, 415]);
+// Only 404/410 means gone. A 415 rejects the preview's format or dimensions, not the original;
+// show it as unavailable without repeated probes. Busy/auth/network errors are retried.
+const GONE_STATUSES = new Set([404, 410]);
 const RETRY_DELAYS = [1500, 3000, 6000, 10000, 15000];
 const settlingImages = new Map();
 let probeChain = Promise.resolve();
@@ -144,7 +145,7 @@ function probeImage(src) {
   try {
    const response = await fetch(src, {credentials: 'same-origin', cache: 'no-store'});
    response.body?.cancel().catch(() => {});
-   return response.ok ? 'ok' : GONE_STATUSES.has(response.status) ? 'gone' : 'retry';
+   return response.ok ? 'ok' : GONE_STATUSES.has(response.status) ? 'gone' : response.status === 415 ? 'flaky' : 'retry';
   } catch { return 'retry'; }
  });
  probeChain = run.catch(() => {});
@@ -615,7 +616,7 @@ function feed(root, body, {reuse, engineButton}) {
   const ratio = job.width && job.height ? `aspect-ratio:${job.width}/${job.height}` : '';
   const full = image.url || image.preview_url, src = image.preview_url || image.url;
   if (broken.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片已失效</span><small>原文件已过期或被清理</small></div></figure>`;
-   if (flaky.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>服务器繁忙或网络中断，文件仍在</small><button type="button" class="acc-ghost" data-reload="${esc(src)}">${icon('refresh')}重新加载</button></div></figure>`;
+   if (flaky.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>尚未确认原文件失效，可稍后重新加载</small><button type="button" class="acc-ghost" data-reload="${esc(src)}">${icon('refresh')}重新加载</button></div></figure>`;
   return `<figure class="acc-shot" data-open="${esc(src)}" data-full="${esc(full)}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(image.stage_label || '结果 ' + (index + 1))}" src="${esc(src)}">`
    + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(full)}" download title="下载原文件" aria-label="下载原文件">${icon('download')}</a>`
    + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(job.id)}" data-index="${index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`

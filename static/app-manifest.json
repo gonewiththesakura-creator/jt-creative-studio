@@ -20,7 +20,7 @@
     }
   },
   "singularity": "/static/assets/workbench.f3dbbfb611a2.js",
-  "main": "/static/assets/main.a81484f9b21f.js",
+  "main": "/static/assets/main.1e3cca45d737.js",
   "assets": [
     "/static/assets/CopyShader.a33057d5ac91.js",
     "/static/assets/EffectComposer.88857d0d9347.js",
@@ -34,7 +34,7 @@
     "/static/assets/UnrealBloomPass.6b2ef6cf2ccd.js",
     "/static/assets/account-storage.0c5081b9ad66.js",
     "/static/assets/account.d2d9c7a3c9e9.js",
-    "/static/assets/accretion-layout.b79eff64a241.js",
+    "/static/assets/accretion-layout.c480da51d1a8.js",
     "/static/assets/api.e4581fedd51a.js",
     "/static/assets/app.320c8b6c7af1.css",
     "/static/assets/appearance.4502ac7e3877.js",
@@ -42,7 +42,7 @@
     "/static/assets/index.6abf1d55badb.html",
     "/static/assets/index.c48d12461927.css",
     "/static/assets/login-scene.659131d536e8.js",
-    "/static/assets/main.a81484f9b21f.js",
+    "/static/assets/main.1e3cca45d737.js",
     "/static/assets/media-actions.0a82ff6d633e.js",
     "/static/assets/membership-admin.fcadc3c8339e.js",
     "/static/assets/page-scope.1f365ea92111.js",
