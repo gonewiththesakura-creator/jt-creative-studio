@@ -113,13 +113,54 @@ function zoomable(root) {
   openLightbox({items: [{kind: 'image', src: img.currentSrc || img.src, full: link?.href || '', label: img.closest('.gallery-main')?.querySelector('.gallery-meta')?.textContent.trim() || ''}]});
  });
  // A library thumbnail whose file is gone reads as such instead of a broken-image mark.
+ // 2026-11-13: only a confirmed-gone file marks the card expired (which makes it clearable);
+ // a busy server (503: two media transfers per account) or a network hiccup is retried.
  root.addEventListener('error', event => {
-  const img = event.target;
-  if (!img.matches?.('.history-thumbnail img')) return;
-  const card = img.closest('.history-card');
-  if (card) card.dataset.expired = '1';
-  img.replaceWith('图片已失效');
+  const img = event.target, src = img.matches?.('.history-thumbnail img') && img.getAttribute('src');
+  if (!src || img.dataset.settling) return;
+  img.dataset.settling = '1'; img.style.visibility = 'hidden';
+  settleImage(src).then(verdict => {
+   if (!img.isConnected) return;
+   const reloads = Number(img.dataset.reloads) || 0;
+   if (verdict === 'ok' && reloads < 2) { img.dataset.reloads = reloads + 1; delete img.dataset.settling; img.style.visibility = ''; img.src = src; return; }
+   const card = img.closest('.history-card');
+   if (verdict === 'gone' && card) card.dataset.expired = '1';
+   img.replaceWith(verdict === 'gone' ? '图片已失效' : '图片暂时加载不出来');
+  });
  }, true);
+}
+// 2026-11-13: an <img> error alone does not mean the file is gone. A just-finished batch loads all
+// its previews at once and the server answers 503 ("media capacity busy") beyond two per account,
+// which used to mark brand-new pictures "已失效" and offer to clear their records. Ask the server:
+// 404/410/415 means gone; anything else (503, 502, 401, network) is retried and never cleared.
+const GONE_STATUSES = new Set([404, 410, 415]);
+const RETRY_DELAYS = [1500, 3000, 6000, 10000, 15000];
+const settlingImages = new Map();
+let probeChain = Promise.resolve();
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms * (0.8 + Math.random() * 0.4)));
+function probeImage(src) {
+ // One probe at a time, so probes do not compete for the same two media slots.
+ const run = probeChain.then(async () => {
+  try {
+   const response = await fetch(src, {credentials: 'same-origin', cache: 'no-store'});
+   response.body?.cancel().catch(() => {});
+   return response.ok ? 'ok' : GONE_STATUSES.has(response.status) ? 'gone' : 'retry';
+  } catch { return 'retry'; }
+ });
+ probeChain = run.catch(() => {});
+ return run;
+}
+function settleImage(src) {
+ if (!settlingImages.has(src)) settlingImages.set(src, (async () => {
+  await pause(700);
+  for (let attempt = 0; ; attempt++) {
+   const verdict = await probeImage(src);
+   if (verdict !== 'retry') return verdict;
+   if (attempt >= RETRY_DELAYS.length) return 'flaky';
+   await pause(RETRY_DELAYS[attempt]);
+  }
+ })().finally(() => settlingImages.delete(src)));
+ return settlingImages.get(src);
 }
 async function clearCreator(payload) {
  const response = await accountFetch('/api/creator-clear', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
@@ -535,8 +576,9 @@ function feed(root, body, {reuse, engineButton}) {
  addEventListener('keydown', event => { if (event.key === 'Escape' && !viewer.hidden) closeViewer(); });
 
  let jobs = [], source = remember('jt-feed-src') || 'all', timer = 0, loading = false, again = false;
- // Pictures that failed to load (expired files), and the shown records that can be cleared.
- const broken = new Set();
+ // Pictures the server confirmed gone (expired files), pictures that still fail after retries
+ // (busy server or network; never clearable), and the shown records that can be cleared.
+ const broken = new Set(), flaky = new Set(), reloaded = new Map();
  let stale = [];
  // Prompts the person sent from this page, matched to the job that appears next on that channel.
  const promptKey = 'jt-feed-prompts';
@@ -573,6 +615,7 @@ function feed(root, body, {reuse, engineButton}) {
   const ratio = job.width && job.height ? `aspect-ratio:${job.width}/${job.height}` : '';
   const full = image.url || image.preview_url, src = image.preview_url || image.url;
   if (broken.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片已失效</span><small>原文件已过期或被清理</small></div></figure>`;
+   if (flaky.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>服务器繁忙或网络中断，文件仍在</small><button type="button" class="acc-ghost" data-reload="${esc(src)}">${icon('refresh')}重新加载</button></div></figure>`;
   return `<figure class="acc-shot" data-open="${esc(src)}" data-full="${esc(full)}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(image.stage_label || '结果 ' + (index + 1))}" src="${esc(src)}">`
    + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(full)}" download title="下载原文件" aria-label="下载原文件">${icon('download')}</a>`
    + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(job.id)}" data-index="${index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`
@@ -655,12 +698,24 @@ function feed(root, body, {reuse, engineButton}) {
  }
  box.addEventListener('error', event => {
   const img = event.target, src = img.matches?.('img.acc-art') && img.getAttribute('src');
-  if (src && !broken.has(src)) { broken.add(src); render(); }
+  if (!src || broken.has(src) || flaky.has(src)) return;
+  img.style.visibility = 'hidden';
+  settleImage(src).then(verdict => {
+   const reloads = (reloaded.get(src) || 0) + 1;
+   if (verdict === 'ok' && reloads <= 2) {
+    reloaded.set(src, reloads);
+    for (const node of box.querySelectorAll('img.acc-art')) if (node.getAttribute('src') === src && node.style.visibility === 'hidden') { node.style.visibility = ''; node.src = src; }
+    return;
+   }
+   (verdict === 'gone' ? broken : flaky).add(src);
+   render();
+  });
  }, true);
  addEventListener('jt:creator-cleared', () => load());
  box.addEventListener('click', event => {
-  const target = event.target.closest('[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-send],[data-dismiss],[data-dismiss-all]');
+  const target = event.target.closest('[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
+  if (target.dataset.reload) { flaky.delete(target.dataset.reload); reloaded.delete(target.dataset.reload); return void render(); }
   if (target.dataset.dismiss) return void dismiss([target.dataset.dismiss], target);
   if (target.dataset.dismissAll !== undefined) return void dismiss(stale, target);
   const find = id => jobs.find(job => String(job.id) === id);

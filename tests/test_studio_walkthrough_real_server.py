@@ -487,6 +487,67 @@ def test_creator_banner_sticks_pictures_zoom_and_broken_records_clear(browser, f
         context.close()
 
 
+# 2026-11-13: a batch that just finished loads all previews at once, and the server answers 503
+# ("media capacity busy") beyond two transfers per account. Those pictures used to be shown as
+# "图片已失效" and offered for clearing. Only a 404/410/415 means gone; busy answers are retried.
+def shown(page, picture, seconds=25):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        if picture.count() and picture.evaluate("n => n.complete && n.naturalWidth > 0 && getComputedStyle(n).visibility !== 'hidden'"):
+            return
+        page.wait_for_timeout(200)
+    raise AssertionError('picture never loaded')
+
+
+def test_busy_preview_answers_are_retried_and_never_offered_for_clearing(browser, finished_site):
+    site = finished_site
+    context, page = sign_in(browser, site, site.member_code)
+    try:
+        submit_one(page, site)
+        expect(page.locator('.acc-shot img').first).to_be_visible(timeout=8000)
+        favicon = (Path(site.panel.__file__).parent / 'static' / 'favicon.png').read_bytes()
+        busy = {}
+
+        def answer(route):
+            url = route.request.url
+            busy[url] = busy.get(url, 0) + 1
+            if busy[url] <= 2:
+                return route.fulfill(status=503, headers={'Retry-After': '2'}, body='{"error":"media capacity busy"}')
+            return route.fulfill(status=200, content_type='image/png', body=favicon)
+
+        page.route(re.compile(r'.*/static/busy-\d\.png$'), answer)
+        with site.panel._lock_jobs:
+            source = dict(site.panel._jobs[site.started[0]])
+            fresh = dict(source, id='b' * 12, created=source['created'] + 5, membership_reserved=False,
+                         images=[{'url': '/static/busy-%d.png' % i, 'file': 'busy.png'} for i in range(4)])
+            gone = dict(source, id='c' * 12, created=source['created'] - 50, membership_reserved=False,
+                        images=[{'url': '/static/assets/gone-9.png', 'file': 'gone.png'}])
+            site.panel._jobs[fresh['id']] = fresh
+            site.panel._jobs[gone['id']] = gone
+        page.reload()
+        expect(page.locator('#accountGate')).to_be_hidden(timeout=15000)
+
+        group = page.locator('.acc-group[data-job="%s"]' % ('b' * 12))
+        expect(group.locator('img.acc-art')).to_have_count(4)
+        expect(page.locator('.acc-shot.expired')).to_have_count(1, timeout=10000)  # only the 404 one
+        for index in range(4):
+            shown(page, group.locator('img.acc-art').nth(index))
+        expect(group.locator('.acc-shot.expired')).to_have_count(0)
+        expect(group.get_by_role('button', name='清除')).to_have_count(0)
+        expect(page.locator('.acc-feed-tools')).to_contain_text('有 1 条出错或图片已失效的记录')
+        assert all(count >= 3 for url, count in busy.items()), busy
+
+        busy.clear()
+        page.locator('#histOpen').first.click()
+        fresh_card = page.locator('#histList .history-card[data-job="%s"]' % ('b' * 12))
+        gone_card = page.locator('#histList .history-card[data-job="%s"]' % ('c' * 12))
+        expect(gone_card).to_have_attribute('data-expired', '1', timeout=10000)
+        shown(page, fresh_card.locator('.history-thumbnail img'))
+        expect(fresh_card).not_to_have_attribute('data-expired', '1')
+    finally:
+        context.close()
+
+
 def test_admin_showcase_picture_and_name_reach_the_scheme_cards(browser, site, tmp_path, monkeypatch):
     monkeypatch.setattr(site.panel, 'SHOWCASE_DIR', tmp_path / 'showcase')
     site.gateway.showcase_callback = site.panel.showcase_admin
