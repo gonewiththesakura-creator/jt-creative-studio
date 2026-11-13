@@ -2530,6 +2530,59 @@ def reviewed_studio_v2_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STUDIO_BUGFIX_COMMIT = "feeadcaa2dac1294bcddbbfe18e6c07beef5df5f"
+REVIEWED_STUDIO_BUGFIX_RUNTIME_SHA256 = "9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679"
+REVIEWED_STUDIO_BUGFIX_FRONTEND_SHA256 = "c8786fe06f441b28e79a1d67dc76fb8df93bca1123131cbf7571761b72dbf80b"
+REVIEWED_STUDIO_BUGFIX_RELEASE_PATHS_SHA256 = "e281316262e089267ad3864337c4287bdc1285f527e130a6492d42fb98533bd6"
+
+
+def reviewed_studio_bugfix_patch(tested_commit, current_head):
+    """Accept only the independently reviewed feeadca payload (owner: 上线).
+
+    Offline review on 2026-11-12 covers RH POINT/COIN metadata and public error
+    guidance, serialized administrator navigation, the image-edit redo draft,
+    and authoritative builder/source synchronization. Provider submission,
+    confirmed-failure/refund rules and the original upload TTL are unchanged.
+    This is an exact offline-review exception, not a new paid canary result.
+
+    Keep the earlier Studio v2 pin intact. In addition to runtime/frontend
+    fingerprints, pin the complete deployed path set and require every deployed
+    byte to equal feeadca, including server modules outside the native payload.
+    Only non-deployed review, test and documentation commits may follow it.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STUDIO_BUGFIX_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STUDIO_BUGFIX_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STUDIO_BUGFIX_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STUDIO_BUGFIX_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STUDIO_BUGFIX_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STUDIO_BUGFIX_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2559,7 +2612,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_av1_upload_patch(commit, current_head, current)
                                 or reviewed_video_redo_restore_patch(commit, current_head)
                                 or reviewed_av1_video_redo_patch(commit, current_head)
-                                or reviewed_studio_v2_patch(commit, current_head))
+                                or reviewed_studio_v2_patch(commit, current_head)
+                                or reviewed_studio_bugfix_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2584,7 +2638,8 @@ def validate_native_dreamapi_evidence():
                          or reviewed_video_queue_patch(commit, current_head)
                          or reviewed_video_redo_restore_patch(commit, current_head)
                          or reviewed_av1_video_redo_patch(commit, current_head)
-                         or reviewed_studio_v2_patch(commit, current_head)
+                          or reviewed_studio_v2_patch(commit, current_head)
+                          or reviewed_studio_bugfix_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):

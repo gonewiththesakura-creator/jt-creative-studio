@@ -8,6 +8,7 @@
 - 本地测试结果与发布审核分开记录：业务代码已变化，原先固定的发布证据不能直接覆盖新候选；正式发布前必须完成对应审查登记和完整测试门。本次没有改证据 pin、付费重试策略或生产任务数据。
 - 线上入口：`https://studio.dreamapi.club/`，登录域名 `auth.dreamapi.club`。会员与运维说明见 [membership-operations](docs/membership-operations.md)。
 - 正式发布仅使用 `tools/deploy_realism_release.py`；`--execute`、GitHub 推送和付费 canary 均需用户明确授权。构建时先运行对应业务 Builder，最后运行 `python tools/build_frontend.py`。
+- 后续用户已明确要求“上线”：`feeadca` 通过独立离线审查并按确切 payload 登记，原证据 pin 保留；遗留锁经全部 221 个线上文件核对后按原 owner 清理，自检通过。登记及发布流程见 [release-bugfix-20261112](docs/release-bugfix-20261112.md)，最终发布结果仍以线上 marker 与工作台进度记录为准。
 
 ## 历史状态（2026-10-23）
 
