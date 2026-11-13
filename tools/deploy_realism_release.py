@@ -2583,6 +2583,59 @@ def reviewed_studio_bugfix_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STUDIO_IMAGE_RETRY_COMMIT = "c941c6ee454000ab4bcf929664eb3968c0aa74ae"
+REVIEWED_STUDIO_IMAGE_RETRY_RUNTIME_SHA256 = "9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679"
+REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256 = "ada987201e71b4e8091e85c9e6f6107711e2f827a730bfa012d6ff4fd1fd2afc"
+REVIEWED_STUDIO_IMAGE_RETRY_RELEASE_PATHS_SHA256 = "a5813ce2b53538c53f8c5b598685939f14687d10e26a402d67e044ca35994f07"
+
+
+def reviewed_studio_image_retry_patch(tested_commit, current_head):
+    """Accept only the reviewed c941c6e payload (owner: 上线, 2026-11-13).
+
+    c941c6e changes only the creator feed/library image error handling in
+    frontend/accretion-layout.js (and its rebuilt hashed asset, main entry and
+    shell): a picture is "expired" and clearable only after the server answers
+    404/410/415; 503 media-capacity, 502, 401 and network errors are retried.
+    The native runtime bytes are identical to the live feeadca payload. This is
+    an exact offline-review exception, not a new paid canary result.
+
+    Same structure as reviewed_studio_bugfix_patch: pin the complete deployed
+    path set plus runtime/frontend fingerprints, require every deployed byte to
+    equal c941c6e, and allow only review, test and documentation follow-ups.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STUDIO_IMAGE_RETRY_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STUDIO_IMAGE_RETRY_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STUDIO_IMAGE_RETRY_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STUDIO_IMAGE_RETRY_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STUDIO_IMAGE_RETRY_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2613,7 +2666,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_video_redo_restore_patch(commit, current_head)
                                 or reviewed_av1_video_redo_patch(commit, current_head)
                                 or reviewed_studio_v2_patch(commit, current_head)
-                                or reviewed_studio_bugfix_patch(commit, current_head))
+                                or reviewed_studio_bugfix_patch(commit, current_head)
+                                or reviewed_studio_image_retry_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2640,6 +2694,7 @@ def validate_native_dreamapi_evidence():
                          or reviewed_av1_video_redo_patch(commit, current_head)
                           or reviewed_studio_v2_patch(commit, current_head)
                           or reviewed_studio_bugfix_patch(commit, current_head)
+                          or reviewed_studio_image_retry_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):

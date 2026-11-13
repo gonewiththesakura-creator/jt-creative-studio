@@ -1478,11 +1478,25 @@ def test_studio_v2_exception_rejects_drift(monkeypatch, changed_payload):
     assert not module.reviewed_studio_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STUDIO_V2_HEAD)
 
 
+# 2026-11-13: c941c6e renamed two hashed assets, so the live checkout's deployed path set is no longer
+# feeadca's. The feeadca exception is checked against feeadca's own path set.
+FEEADCA_ASSET_RENAMES = {
+    'static/assets/accretion-layout.b79eff64a241.js': 'static/assets/accretion-layout.a830549b14d2.js',
+    'static/assets/main.a81484f9b21f.js': 'static/assets/main.e35a598eb5ca.js',
+}
+
+
+def use_feeadca_paths(monkeypatch, module):
+    paths = tuple(FEEADCA_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', paths)
+
+
 STUDIO_BUGFIX_HEAD = 'feeadcaa2dac1294bcddbbfe18e6c07beef5df5f'
 
 
-def test_studio_bugfix_exception_accepts_the_exact_reviewed_payload():
+def test_studio_bugfix_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_feeadca_paths(monkeypatch, module)
     assert module.REVIEWED_STUDIO_BUGFIX_COMMIT == STUDIO_BUGFIX_HEAD
     assert module.REVIEWED_STUDIO_BUGFIX_RUNTIME_SHA256 == (
         '9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679')
@@ -1564,6 +1578,7 @@ def test_studio_bugfix_exception_rejects_deployment_path_set_drift(monkeypatch, 
 def test_studio_bugfix_exception_covers_deployed_modules_outside_native_payload(monkeypatch, returncode):
     from types import SimpleNamespace
     module = load_module()
+    use_feeadca_paths(monkeypatch, module)
     non_native_module = 'membership_http.py'
     assert non_native_module in module.RELEASE_RELATIVE_PATHS
     assert non_native_module not in module.NATIVE_RUNTIME_PAYLOAD_FILES
@@ -1599,6 +1614,7 @@ def test_studio_bugfix_exception_covers_deployed_modules_outside_native_payload(
 def test_studio_bugfix_exception_limits_followup_changes_to_review_paths(monkeypatch, changed_paths, accepted):
     from types import SimpleNamespace
     module = load_module()
+    use_feeadca_paths(monkeypatch, module)
     expected = ['git', 'diff', '--name-only', '-z', '--no-renames',
                 STUDIO_BUGFIX_HEAD, STUDIO_BUGFIX_HEAD, '--']
     original = module.subprocess.check_output
@@ -1616,3 +1632,149 @@ def test_studio_bugfix_exception_limits_followup_changes_to_review_paths(monkeyp
         **{**vars(subprocess), 'check_output': check_output}))
     assert module.reviewed_studio_bugfix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STUDIO_BUGFIX_HEAD) is accepted
     assert len(checked) == 1
+
+
+IMAGE_RETRY_HEAD = 'c941c6ee454000ab4bcf929664eb3968c0aa74ae'
+
+
+def test_studio_image_retry_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_STUDIO_IMAGE_RETRY_COMMIT == IMAGE_RETRY_HEAD
+    assert module.REVIEWED_STUDIO_IMAGE_RETRY_RUNTIME_SHA256 == (
+        '9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679')
+    assert module.REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256 == (
+        'ada987201e71b4e8091e85c9e6f6107711e2f827a730bfa012d6ff4fd1fd2afc')
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STUDIO_IMAGE_RETRY_RELEASE_PATHS_SHA256 == (
+        'a5813ce2b53538c53f8c5b598685939f14687d10e26a402d67e044ca35994f07')
+    assert module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
+    assert not module.reviewed_studio_image_retry_patch('unreviewed-canary', IMAGE_RETRY_HEAD)
+
+
+@pytest.mark.parametrize('current', [STUDIO_V2_HEAD, STUDIO_BUGFIX_HEAD, 'HEAD', 'c941c6e', 'A' * 40, 'a' * 39, None])
+def test_studio_image_retry_exception_rejects_old_or_noncanonical_commits(monkeypatch, current):
+    module = load_module()
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256',
+                        lambda *a, **k: pytest.fail('an unreviewed ancestor must not reach payload acceptance'))
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_studio_image_retry_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
+
+
+@pytest.mark.parametrize('inventory_change', ['missing-manifest', 'empty', 'illegal', 'duplicate', 'omitted-asset'])
+def test_studio_image_retry_exception_rejects_invalid_frontend_inventory(monkeypatch, inventory_change):
+    from types import SimpleNamespace
+    module = load_module()
+    original = module.subprocess.check_output
+    manifest_command = ['git', 'show', IMAGE_RETRY_HEAD + ':static/app-manifest.json']
+
+    def check_output(args, **kwargs):
+        if args != manifest_command:
+            return original(args, **kwargs)
+        if inventory_change == 'missing-manifest':
+            raise subprocess.CalledProcessError(128, args, stderr=b'manifest absent')
+        manifest = json.loads(original(args, **kwargs))
+        if inventory_change == 'empty':
+            manifest['assets'] = []
+        elif inventory_change == 'illegal':
+            manifest['assets'].append('/static/assets/../server.py')
+        elif inventory_change == 'duplicate':
+            manifest['assets'].append(manifest['assets'][0])
+        else:
+            manifest['assets'].pop()
+        return json.dumps(manifest).encode('utf-8')
+
+    monkeypatch.setattr(module, 'subprocess', SimpleNamespace(
+        **{**vars(subprocess), 'check_output': check_output}))
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
+
+
+@pytest.mark.parametrize('path_change', ['added', 'removed', 'duplicate'])
+def test_studio_image_retry_exception_rejects_deployment_path_set_drift(monkeypatch, path_change):
+    module = load_module()
+    paths = module.RELEASE_RELATIVE_PATHS
+    if path_change == 'removed':
+        paths = tuple(path for path in paths if path != 'membership_http.py')
+    else:
+        paths = (*paths, 'unreviewed_server_module.py' if path_change == 'added' else paths[0])
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', paths)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256',
+                        lambda *a, **k: pytest.fail('changed deployment inventory must fail before payload acceptance'))
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
+
+
+@pytest.mark.parametrize('returncode', [1, 128], ids=['non-native-module-drift', 'diff-cannot-be-proven'])
+def test_studio_image_retry_exception_covers_deployed_modules_outside_native_payload(monkeypatch, returncode):
+    from types import SimpleNamespace
+    module = load_module()
+    non_native_module = 'membership_http.py'
+    assert non_native_module in module.RELEASE_RELATIVE_PATHS
+    assert non_native_module not in module.NATIVE_RUNTIME_PAYLOAD_FILES
+    expected = ['git', 'diff', '--quiet', IMAGE_RETRY_HEAD, IMAGE_RETRY_HEAD,
+                '--', *module.RELEASE_RELATIVE_PATHS]
+    original = module.subprocess.run
+    checked = []
+
+    def run(args, **kwargs):
+        if args == expected:
+            checked.append(args)
+            return subprocess.CompletedProcess(args, returncode, stdout=b'', stderr=b'')
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(module, 'subprocess', SimpleNamespace(**{**vars(subprocess), 'run': run}))
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
+    assert len(checked) == 1
+    assert non_native_module in checked[0][checked[0].index('--') + 1:]
+
+
+@pytest.mark.parametrize('changed_paths,accepted', [
+    (['tools/deploy_realism_release.py', 'README.md', 'tests/test_realism_deploy_contract.py',
+      'docs/review-before.md', 'docs/review-after.md'], True),
+    (['sources/image_edit_business.js'], False),
+    (['frontend/membership-admin.js'], False),
+    (['build_realism_workbench.py'], False),
+    (['workbench_task_runtime.py'], False),
+    (['tools/deploy_other_release.py'], False),
+    (['sources/old-business.js', 'docs/moved-business.js'], False),
+    (['docs/old-notes.js', 'sources/new-business.js'], False),
+], ids=['review-tests-docs-only', 'business-source', 'frontend-source', 'builder-source',
+        'runtime-builder-helper', 'unreviewed-tool', 'rename-out-of-business', 'rename-into-business'])
+def test_studio_image_retry_exception_limits_followup_changes_to_review_paths(monkeypatch, changed_paths, accepted):
+    from types import SimpleNamespace
+    module = load_module()
+    expected = ['git', 'diff', '--name-only', '-z', '--no-renames',
+                IMAGE_RETRY_HEAD, IMAGE_RETRY_HEAD, '--']
+    original = module.subprocess.check_output
+    checked = []
+
+    def check_output(args, **kwargs):
+        if args == expected:
+            checked.append(args)
+            # --no-renames must expose both the removed and added path. A move
+            # into docs or tests must not hide a change to a business source.
+            return ''.join(path + '\0' for path in changed_paths).encode('utf-8')
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(module, 'subprocess', SimpleNamespace(
+        **{**vars(subprocess), 'check_output': check_output}))
+    assert module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD) is accepted
+    assert len(checked) == 1
+
+
+def test_studio_image_retry_and_bugfix_exceptions_do_not_accept_each_other(monkeypatch):
+    module = load_module()
+    assert not module.reviewed_studio_bugfix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STUDIO_BUGFIX_HEAD)
