@@ -185,7 +185,7 @@ function blobToB64(blob){return new Promise((resolve,reject)=>{const reader=new 
 function snapshotSelections(){const state=ensureState(current);controlRefs.forEach((ref,key)=>{if(ref.type!=='image')state.params[key]=readControlValue(ref)});return{source_page:SOURCE_PAGE,workflow:current.id,params:JSON.parse(JSON.stringify(state.params)),media:JSON.parse(JSON.stringify(state.media)),media_names:JSON.parse(JSON.stringify(state.mediaNames))}}
 function applySnapshot(snapshot){if(!snapshot||![SOURCE_PAGE,'realcomic'].includes(snapshot.source_page))return;const workflow=workflows.find(item=>item.id===(snapshot.workflow||'realcomic'));if(!workflow)return;const params=snapshot.source_page==='realcomic'?{requirements:snapshot.requirements||''}:JSON.parse(JSON.stringify(snapshot.params||{}));stateByWorkflow.set(workflow.id,{params,media:{},mediaNames:JSON.parse(JSON.stringify(snapshot.media_names||{}))});selectWorkflow(workflow.id);commonDrawer.classList.add('open');advancedDrawer.classList.add('open');generateStatus.textContent='参数已恢复；云端素材已过期，请重新上传';favOverlay.classList.remove('open')}
 function statusText(job){const phase=job.provider_status||job.status;if(job.status==='done')return'✓ 已完成';if(job.status==='error')return'✗ '+(job.error||'失败');if(phase==='SUBMITTING')return'正在提交';if(phase==='QUEUED')return'排队中';if(phase==='RUNNING')return'运行中';if(phase==='FINALIZING')return'正在整理结果';return phase||'处理中'}
-function coinText(job){if(job.rh_coins!==null&&job.rh_coins!==undefined&&job.rh_coins!=='')return'RH币：'+String(job.rh_coins);return(job.status==='done'||job.status==='error')?'RH币：未返回':'RH币：统计中'}
+function coinText(job){const unit=job.rh_billing_unit,point=unit==='POINT',amount=String((point?job.rh_points:job.rh_coins)??''),valid=(!unit||point||unit==='COIN')&&amount.length<=64&&/^[0-9]+(?:\.[0-9]+)?$/.test(amount);return(point?'RH积分：':valid||unit==='COIN'?'RH币：':'RH费用：')+(valid?amount:['done','error','cancelled'].includes(job.status)?'未返回':'统计中')}
 function safeMediaUrl(value){if(!value||!String(value).trim())return'';try{const u=new URL(String(value),location.origin);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password?u.href:''}catch{return''}}
 function hasRealSeed(j){const value=j?.params?.seed??j?.seed;return typeof value==='number'&&Number.isFinite(value)}
 function seedSegment(j){const value=j?.params?.seed??j?.seed;return hasRealSeed(j)?('种子：'+value+' · '):''}
@@ -267,7 +267,7 @@ document.querySelector('.preview-stage').addEventListener('scroll',()=>requestAn
 function fmtTime(s){s=Math.floor(s);const m=String(Math.floor(s/60)).padStart(2,'0'),ss=String(s%60).padStart(2,'0');return m+':'+ss}
 function refreshTaskCount(){const n=tasks.size;document.getElementById('taskCount').textContent=n+' 个任务（最多2个并发）'}
 function taskStatusText(j){const s=j.provider_status||j.status;if(j.status==='done')return '✓ 完成';if(j.status==='error')return '✗ 失败';if(s==='SUBMITTING')return '排队中…';if(s==='RUNNING')return '生成中…';return s||'处理中…'}
-function videoCoinText(j){if(j.rh_coins!==null&&j.rh_coins!==undefined&&j.rh_coins!=='')return'RH币：'+String(j.rh_coins);return(j.status==='done'||j.status==='error')?'RH币：未返回':'RH币：统计中'}
+function videoCoinText(j){const unit=j.rh_billing_unit,point=unit==='POINT',amount=String((point?j.rh_points:j.rh_coins)??''),valid=(!unit||point||unit==='COIN')&&amount.length<=64&&/^[0-9]+(?:\.[0-9]+)?$/.test(amount);return(point?'RH积分：':valid||unit==='COIN'?'RH币：':'RH费用：')+(valid?amount:['done','error','cancelled'].includes(j.status)?'未返回':'统计中')}
 function taskStatusClass(j){if(j.status==='done')return 'done';if(j.status==='error')return 'err';return ''}
 function canRedoVideoTask(job){return job?.redoable??(['done','error','cancelled'].includes(job?.status)&&!job.queue_hold&&(!job.cancel_requested||job.cancel_confirmed)&&!['RUNNING','QUEUED','RECOVERING','SUBMITTING'].includes(job.provider_status))}
 function taskGroup(key){
@@ -283,7 +283,7 @@ function addTaskCard(jobId,wfName){
   t.clearDetailsTimers=clearTimers;t.positionDetails=position;
   for(const [action,label] of [['top','置顶插队'],['up','上移'],['down','下移'],['edit','编辑参数']]){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.action=action;b.onclick=()=>{info.hidePopover();return action==='edit'?openQueueEditor(t.job):queueAction(t.job,action)};actions.append(b)}
   const remove=document.createElement('button');remove.type='button';remove.className='task-remove';remove.hidden=true;remove.title='取消任务';remove.setAttribute('aria-label','取消任务');remove.onclick=event=>{event.stopPropagation();if(!t.job||t.busy||t.job.cancel_requested)return;clearTimers();info.hidePopover();queueAction(t.job,t.job.status==='queued'?'cancel':'cancel_running')};card.append(remove);t.removeEl=remove;
-  const redo=document.createElement('button'),quickRedo=document.createElement('button');redo.type=quickRedo.type='button';redo.className='task-redo dl';redo.textContent='重做一次';quickRedo.className='task-redo-quick';quickRedo.textContent='↻';quickRedo.title='重做一次（复用素材与配置，更换随机种子）';quickRedo.setAttribute('aria-label','重做一次');redo.hidden=quickRedo.hidden=true;const repeat=event=>{event.stopPropagation();info.hidePopover();redoVideoTask(t)};redo.onclick=quickRedo.onclick=repeat;info.append(redo);card.append(quickRedo);t.redoEl=redo;t.redoQuickEl=quickRedo;return t;
+  const redo=document.createElement('button'),quickRedo=document.createElement('button');redo.type=quickRedo.type='button';redo.className='task-redo dl';redo.textContent='重做一次';quickRedo.className='task-redo-quick';quickRedo.textContent='↻';quickRedo.title='重做一次（恢复素材与配置到表单）';quickRedo.setAttribute('aria-label','重做一次');redo.hidden=quickRedo.hidden=true;const repeat=event=>{event.stopPropagation();info.hidePopover();redoImageEditTask(t)};redo.onclick=quickRedo.onclick=repeat;info.append(redo);card.append(quickRedo);t.redoEl=redo;t.redoQuickEl=quickRedo;return t;
 }
 function updateTaskThumbnail(t){const entry=galleryItems.find(x=>x.j.id===t.job?.id),result=entry&&resultThumbnail(entry),src=result||t.sourceThumbnail||'',signature=src+'|'+t.job?.status;if(t.thumbSignature===signature)return;t.thumbSignature=signature;t.thumb.replaceChildren();if(src){const img=document.createElement('img');img.src=src;img.loading='lazy';img.decoding='async';img.alt=result?'生成结果缩略图':'参考图片';img.onerror=()=>img.remove();t.thumb.append(img);if(!result){const hint=document.createElement('small');hint.textContent='参考图片';t.thumb.append(hint)}}else t.thumb.textContent=t.job?.status==='done'?'▶':'▧'}
 const resultLoads=new Map();let resultLoadChain=Promise.resolve();
@@ -321,11 +321,41 @@ async function queueAction(job,action,extra={}){
   catch(e){document.getElementById('generateStatus').textContent='队列操作失败：'+e.message;return false}
   finally{t.busy=false;await refreshVideoQueue()}
 }
-async function redoVideoTask(t){
+function restoreImageEditTaskDraft(draft,fallbackJob){
+    const workflowId=draft?.workflow||fallbackJob?.workflow,workflow=workflows.find(item=>item.id===workflowId);
+    if(!workflow)throw new Error('未找到对应的图片编辑工作流');
+    if(current)snapshotSelections();
+    const previous=stateByWorkflow.get(workflow.id);
+    for(const key of Object.keys(previous?.uploadIds||{}))previous.uploadIds[key]++;
+    for(const [key,url] of imagePreviewUrls)if(key.startsWith(workflow.id+':')){URL.revokeObjectURL(url);imagePreviewUrls.delete(key)}
+    stateByWorkflow.delete(workflow.id);
+    const state=ensureState(workflow),rawParams={...(fallbackJob?.params||{}),...(draft?.params||{})};
+    Object.assign(state.params,rawParams);
+    const mediaEntries=draft?.media||{};let expiredCount=0,firstExpired=null,firstRestored=null;
+    for(const key of Object.keys(workflow.rh_media||{})){
+        const item=mediaEntries[key];if(!item)continue;
+        const filename=String(item.filename||item.name||key),token=item.valid!==false&&!item.expired?String(item.token||''):'';
+        state.mediaNames[key]=filename;
+        if(token){state.media[key]=token;firstRestored??=key}else{expiredCount++;firstExpired??=key}
+    }
+    selectWorkflow(workflow.id);commonDrawer.classList.add('open');advancedDrawer.classList.add('open');
+    for(const [key,item] of Object.entries(mediaEntries)){
+        const ref=controlRefs.get(key);if(ref?.type!=='image')continue;
+        const valid=!!state.media[key];
+        ref.status.textContent=valid?'✓ '+state.mediaNames[key]+' 已上传':state.mediaNames[key]+' · 原素材已过期，请重新上传';
+        ref.status.className='upload-status '+(valid?'ok':'err');ref.drop.classList.toggle('is-expired',!valid);
+        const thumbnail=valid&&safeMediaUrl(item.thumbnail||draft?.thumbnails?.[key]);
+        if(thumbnail){const image=document.createElement('img');image.src=thumbnail;image.className='local-image-preview';image.alt=state.mediaNames[key];ref.drop.append(image)}
+    }
+    const target=firstExpired||firstRestored;if(target)document.querySelector('.compact-media-slot[data-slot="'+target+'"]:not([hidden])')?.click();
+    document.querySelector('.creation-scroll')?.scrollTo({top:0,behavior:'instant'});
+    return{expiredCount};
+}
+async function redoImageEditTask(t){
   if(t.redoBusy||!canRedoVideoTask(t.job))return;t.redoBusy=true;t.redoEl.disabled=t.redoQuickEl.disabled=true;
-  const pendingKey='jt-pending-video-redo-'+t.job.id,status=document.getElementById('generateStatus');let client_request_id=localStorage.getItem(pendingKey);if(!client_request_id){client_request_id='redo-'+Date.now()+'-'+Math.random().toString(36).slice(2);localStorage.setItem(pendingKey,client_request_id)}status.textContent='正在提交重做…';
-  try{const result=await api('/api/image-edit-generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({redo_job_id:t.job.id,client_request_id}),signal:AbortSignal.timeout(20000)});if(!result.job_id)throw new Error('提交结果未确认');localStorage.removeItem(pendingKey);status.textContent='✓ 已加入队列 · 重做任务 '+result.job_id;await refreshVideoQueue()}
-  catch(e){const rejected=e.status>=400&&e.status<500;if(rejected)localStorage.removeItem(pendingKey);status.textContent='重做未完成：'+e.message+(rejected?'':'；再次点击会核对同一次提交')}
+  const status=document.getElementById('generateStatus');status.textContent='正在恢复任务配置…';
+  try{const draft=await api('/api/image-edit-redo-draft?job_id='+encodeURIComponent(t.job.id),{signal:AbortSignal.timeout(20000)});const {expiredCount}=restoreImageEditTaskDraft(draft,t.job);localStorage.removeItem(pendingSubmitKey);status.textContent=expiredCount?'已恢复任务配置；原素材已过期，请重新上传后再点生成':'✓ 已恢复任务配置，修改后点生成'}
+  catch(e){status.textContent='恢复任务配置失败：'+e.message}
   finally{t.redoBusy=false;t.redoEl.disabled=t.redoQuickEl.disabled=false}
 }
 function openQueueEditor(job){

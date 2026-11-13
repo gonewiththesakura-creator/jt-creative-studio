@@ -360,6 +360,36 @@ def test_consume_coins_is_task_level_and_never_summed_per_output():
     assert server.normalize_rh_coins({"usage": {"consumeCoins": None}}, []) is None
 
 
+def test_point_billing_keeps_the_task_charge_separate_from_coins():
+    repeated = [{"chargedPoint": "4.93", "consumeCoins": "64"}] * 3
+    assert server.normalize_rh_billing({"usage": {
+        "settleMode": "POINT", "chargedPoint": "4.93", "consumeCoins": None,
+    }}, repeated) == {"rh_billing_unit": "POINT", "rh_points": "4.93"}
+    # Repeated output metadata is not an independent charge and is not a POINT fallback.
+    assert server.normalize_rh_billing({"usage": {"settleMode": "POINT"}}, repeated) == {
+        "rh_billing_unit": "POINT", "rh_points": None,
+    }
+    assert server.normalize_rh_billing({"usage": {"consumeCoins": "64"}}, repeated) == {
+        "rh_billing_unit": "COIN", "rh_coins": "64",
+    }
+    assert server.normalize_rh_billing({"usage": {
+        "settleMode": "MONEY", "consumeCoins": "64", "chargedPoint": "4.93",
+    }}, repeated) == {}
+
+
+@pytest.mark.parametrize("value", [True, False, {}, [], -1, "-1", "NaN", "Infinity", "1e20",
+                                           "private upstream token", "1\nprivate", "1" * 65, "１２"])
+def test_provider_billing_rejects_untrusted_or_non_decimal_amounts(value):
+    assert server.normalize_rh_amount(value) is None
+    billing = server.normalize_rh_billing({"usage": {"settleMode": "POINT", "chargedPoint": value}}, [])
+    assert billing == {"rh_billing_unit": "POINT", "rh_points": None}
+
+
+@pytest.mark.parametrize("value", [0, 2.04, "0", "4.93"])
+def test_provider_billing_accepts_zero_and_decimal_amounts(value):
+    assert server.normalize_rh_amount(value) == str(value)
+
+
 @pytest.mark.parametrize("response, expected", [
     ({"status": "", "errorCode": "1004", "errorMessage": "Task not found"}, "RH_TASK_UNAVAILABLE"),
     ({"status": "CANCELLED"}, "RH_TASK_STOPPED"),
@@ -391,6 +421,34 @@ def test_rh_query_persists_v2_usage_on_job(monkeypatch):
     assert job["rh_coins"] == "23"
 
 
+@pytest.mark.parametrize("status", ["SUCCESS", "FAILED"])
+def test_point_query_records_charge_without_legacy_coin_fallback(monkeypatch, status):
+    response = {"status": status, "results": [{"chargedPoint": "4.93"}] * 2,
+                "usage": {"settleMode": "POINT", "chargedPoint": "4.93", "consumeCoins": None}}
+    monkeypatch.setattr(server, "_provider_json_request", lambda *a, **k: response)
+    monkeypatch.setattr(server, "rh_output_details", lambda *a: pytest.fail("POINT must not fall back to coins"))
+    monkeypatch.setattr(server, "rh_failed_task_detail", lambda *a: "")
+    job = {"rh_coins": "64"}
+    if status == "FAILED":
+        with pytest.raises(server.ProviderTaskFailed):
+            server.rh_query("point-task", job=job)
+    else:
+        assert server.rh_query("point-task", job=job)[0] == status
+        server.rh_query("point-task", job=job)  # repeated polling never accumulates charges
+    assert job["rh_points"] == "4.93" and job["rh_billing_unit"] == "POINT"
+    assert "rh_coins" not in job
+
+
+def test_point_query_missing_charge_preserves_unit_and_does_not_guess_coins(monkeypatch):
+    monkeypatch.setattr(server, "_provider_json_request", lambda *a, **k: {
+        "status": "SUCCESS", "usage": {"settleMode": "POINT"}, "results": [{"consumeCoins": "64"}],
+    })
+    monkeypatch.setattr(server, "rh_output_details", lambda *a: pytest.fail("POINT must not fall back to coins"))
+    job = {}
+    server.rh_query("point-pending-charge", job=job)
+    assert server.public_rh_billing(job) == {"rh_billing_unit": "POINT", "rh_points": None, "rh_coins": None}
+
+
 def test_completed_job_coin_backfill_queries_once(monkeypatch):
     calls = []
     job = {"status": "done", "rh_task_id": "old-task"}
@@ -400,6 +458,39 @@ def test_completed_job_coin_backfill_queries_once(monkeypatch):
     assert server.backfill_rh_coins(job) == "31"
     assert server.backfill_rh_coins(job) == "31"
     assert calls == ["old-task"]
+
+
+def test_point_backfill_revisits_legacy_empty_coin_checks_once(monkeypatch):
+    calls = []
+    job = {"status": "done", "rh_task_id": "old-point-task", "rh_coins_checked": True}
+    def query(task_id, job=None):
+        calls.append(task_id)
+        job.update(rh_points="2.04", rh_billing_unit="POINT")
+        return "SUCCESS", []
+    monkeypatch.setattr(server, "rh_query", query)
+    assert server.backfill_rh_coins(job) == "2.04"
+    assert server.backfill_rh_coins(job) == "2.04"
+    assert calls == ["old-point-task"] and job["rh_billing_checked"] is True
+
+
+def test_point_backfill_saves_new_metadata_and_marker(monkeypatch):
+    job = {"id": "point-history", "status": "done", "rh_task_id": "old-point-task", "rh_coins_checked": True}
+    saved = []
+    monkeypatch.setattr(server, "_jobs", {job["id"]: job})
+    monkeypatch.setattr(server, "rh_query", lambda task_id, job: job.update(rh_points="2.04", rh_billing_unit="POINT"))
+    monkeypatch.setattr(server, "save_jobs", lambda: saved.append(dict(job)))
+    server.backfill_completed_rh_coins()
+    server.backfill_completed_rh_coins()
+    assert len(saved) == 1 and saved[0]["rh_points"] == "2.04" and saved[0]["rh_billing_checked"] is True
+
+
+def test_empty_billing_backfill_does_not_repeat_on_the_same_record(monkeypatch):
+    calls = []
+    job = {"status": "done", "rh_task_id": "no-charge", "rh_coins_checked": True}
+    monkeypatch.setattr(server, "rh_query", lambda task_id, job: calls.append(task_id))
+    assert server.backfill_rh_coins(job) is None
+    assert server.backfill_rh_coins(job) is None
+    assert calls == ["no-charge"]
 
 
 def test_non_runninghub_jobs_do_not_backfill_coins(monkeypatch):

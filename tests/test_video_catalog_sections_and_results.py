@@ -1,6 +1,8 @@
 from pathlib import Path
 
 import importlib.util
+import json
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "sources" / "video_business.js").read_text(encoding="utf8")
@@ -9,6 +11,38 @@ PAGE = (ROOT / "static" / "video.html").read_text(encoding="utf8")
 SPEC = importlib.util.spec_from_file_location("catalog_server", ROOT / "server.py")
 SERVER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SERVER)
+
+
+def test_all_workbench_billing_labels_keep_points_and_coins_distinct():
+    """Execute the owned JS functions, including the runtime reused by image editing."""
+    functions = [
+        (ROOT / "build_unified_three_styles.py", "creatorCoinText"),
+        (ROOT / "build_realism_workbench.py", "coinText"),
+        (ROOT / "sources" / "video_business.js", "videoCoinText"),
+    ]
+    cases = [
+        ({"rh_billing_unit": "POINT", "rh_points": "4.93", "rh_coins": "64"}, "RH积分：4.93"),
+        ({"rh_billing_unit": "POINT", "rh_points": "0"}, "RH积分：0"),
+        ({"rh_billing_unit": "POINT", "rh_coins": "64"}, "RH积分：未返回"),
+        ({"rh_billing_unit": "POINT", "rh_points": "private-token"}, "RH积分：未返回"),
+        ({"rh_coins": "64"}, "RH币：64"),
+        ({"rh_coins": 0}, "RH币：0"),
+        ({"rh_billing_unit": "COIN", "rh_coins": "17.5"}, "RH币：17.5"),
+        ({"rh_billing_unit": "MONEY", "rh_coins": "64"}, "RH费用：未返回"),
+        ({"rh_coins": "private-token"}, "RH费用：未返回"),
+        ({"rh_points": "4.93"}, "RH费用：未返回"),
+        ({"status": "running"}, "RH费用：统计中"),
+        ({}, "RH费用：未返回"),
+    ]
+    declarations = "\n".join(next(line for line in path.read_text(encoding="utf-8").splitlines()
+                                   if line.startswith("function " + name + "(")) for path, name in functions)
+    script = declarations + "\nconst cases=" + json.dumps(cases, ensure_ascii=False) + ";\n"
+    script += "for(const f of [creatorCoinText,coinText,videoCoinText])for(const [extra,want] of cases){"
+    script += "const got=f({status:'done',generation_backend:'cloud',...extra});if(got!==want)throw Error(f.name+': '+got+' !== '+want)}\n"
+    script += "for(const backend of ['local','api'])if(creatorCoinText({generation_backend:backend,rh_points:'4.93'})!=='RH费用：不适用')throw Error('non-RH cost');"
+    result = subprocess.run(["node", "-"], input=script, text=True, encoding="utf-8", capture_output=True,
+                            cwd=ROOT, timeout=15)
+    assert result.returncode == 0, result.stderr
 
 
 def test_video_catalog_is_grouped_by_server_supplied_section():

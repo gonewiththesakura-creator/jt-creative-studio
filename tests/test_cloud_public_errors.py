@@ -51,3 +51,47 @@ def test_other_cloud_errors_do_not_claim_an_unsubmitted_balance_rejection(panel,
     })
     assert "任务未提交" not in public
     assert "private" not in public
+
+
+@pytest.mark.parametrize('prefix', ['RH submit rejected: ', 'RH AI App submit rejected: '])
+@pytest.mark.parametrize('code', ['380', '460', '461'])
+@pytest.mark.parametrize('known_task', [False, True])
+def test_unknown_cloud_rejection_explains_uncertainty_without_guessing_the_cause(
+        panel, prefix, code, known_task):
+    job = {
+        'id': 'fixture', 'generation_backend': 'cloud', 'status': 'error',
+        'error': prefix + json.dumps({
+            'taskId': '', 'status': '', 'errorCode': code,
+            'errorMessage': 'private message https://private.example token=private-token',
+        }),
+    }
+    if known_task:
+        job['rh_task_id'] = 'private-provider-task'
+    public = panel.public_job_error(job)
+    assert '尚未确认' in public and '核对' in public and '勿连续重试' in public
+    assert 'fixture' in public
+    for misleading in ('余额不足', '任务未提交', '自动退', '自动重试'):
+        assert misleading not in public
+    for private in ('private', 'https://', 'token=', 'errorCode', code):
+        assert private not in public
+
+
+def test_cloud_transport_uncertainty_explains_duplicate_charge_protection(panel):
+    public = panel.public_job_error({
+        'id': 'fixture', 'generation_backend': 'cloud',
+        'error': 'RH submit outcome unknown after transport failure; not retried '
+                 'to avoid duplicate charge: private-token',
+    })
+    assert '尚未确认' in public and '勿连续重试' in public
+    assert 'private' not in public
+
+
+@pytest.mark.parametrize('error', [
+    'RH submit rejected for taskId private-task: {"errorCode": "TIMEOUT"}',
+    'RH submit rejected: ' + json.dumps({'errorMessage': 'private-token' * 100})[:600],
+    'RH AI App submit rejected: ' + json.dumps({'errorCode': '605', 'errorMessage': 'private' * 200})[:600],
+])
+def test_incomplete_or_accepted_submit_errors_keep_uncertainty_guidance(panel, error):
+    public = panel.public_job_error({'id': 'fixture', 'generation_backend': 'cloud', 'error': error})
+    assert '尚未确认' in public and '勿连续重试' in public
+    assert 'private' not in public and '任务未提交' not in public and '余额不足' not in public

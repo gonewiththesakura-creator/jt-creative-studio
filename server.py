@@ -1446,6 +1446,17 @@ def public_job_error(job):
     if backend == 'cloud' and _rh_balance_rejection(error):
         reason = '后续提交失败' if job.get('rh_task_id') else '任务未提交'
         return f"云端账户余额不足，{reason}。请联系管理员检查额度。面板任务号 {job_id}"
+    if backend == 'cloud':
+        uncertain_submit = error.startswith((
+            'RH submit outcome unknown after transport failure;',
+            'RH submit rejected: ', 'RH AI App submit rejected: ',
+            'RH submit rejected for taskId ',
+        ))
+        if uncertain_submit:
+            # Apart from the confirmed balance rejection above, these errors do
+            # not establish that no billed task exists. Long responses may be
+            # truncated: never guess a failure code from their incomplete JSON.
+            return f"云端提交结果尚未确认。请先联系管理员核对原任务，勿连续重试。面板任务号 {job_id}"
     if backend == "cloud" and "RH_TASK_STOPPED" in error:
         return f"任务已在云端停止或取消。面板任务号 {job_id}"
     if backend == "cloud" and "RH_TASK_UNAVAILABLE" in error:
@@ -1810,20 +1821,51 @@ def rh_failed_task_detail(task_id):
     return f"节点{node_id} {node_name}: {error_type} {message}".strip()
 
 
+def normalize_rh_amount(raw):
+    """Accept only a bounded, non-negative decimal amount, never provider text."""
+    if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+        return None
+    text = str(raw).strip()
+    return text if len(text) <= 64 and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", text) else None
+
+
 def normalize_rh_coins(response, output_rows):
     """Return one task-level RH coin value; never sum repeated output values."""
-    raw = ((response.get("usage") or {}).get("consumeCoins")
-           if isinstance(response, dict) else None)
+    usage = response.get("usage") if isinstance(response, dict) else None
+    raw = usage.get("consumeCoins") if isinstance(usage, dict) else None
     if raw in (None, ""):
         values = {str(row.get("consumeCoins")).strip() for row in (output_rows or [])
                   if isinstance(row, dict) and row.get("consumeCoins") not in (None, "")}
         if len(values) != 1:
             return None
         raw = values.pop()
-    text = str(raw).strip()
-    if not re.fullmatch(r"\d+(?:\.\d+)?", text):
-        return None
-    return text
+    return normalize_rh_amount(raw)
+
+
+def normalize_rh_billing(response, output_rows):
+    """Keep point and coin units distinct; POINT billing is task-level usage."""
+    usage = response.get("usage") if isinstance(response, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    unit = str(usage.get("settleMode") or "").strip().upper()
+    if unit == "POINT":
+        # Do not fall back to output coins, or sum repeated output point fields.
+        return {"rh_billing_unit": unit, "rh_points": normalize_rh_amount(usage.get("chargedPoint"))}
+    if unit not in ("", "COIN"):
+        return {}
+    coins = normalize_rh_coins(response, output_rows)
+    return {"rh_billing_unit": "COIN", "rh_coins": coins} if unit or coins is not None else {}
+
+
+def public_rh_billing(job):
+    """Publish only normalized amounts and known units, including legacy coins."""
+    unit = job.get("rh_billing_unit")
+    if unit not in ("POINT", "COIN"):
+        unit = "COIN" if unit in (None, "") and normalize_rh_amount(job.get("rh_coins")) is not None else None
+    return {
+        "rh_billing_unit": unit,
+        "rh_points": normalize_rh_amount(job.get("rh_points")) if unit == "POINT" else None,
+        "rh_coins": normalize_rh_amount(job.get("rh_coins")) if unit == "COIN" else None,
+    }
 
 
 def static_content_type(path):
@@ -1876,11 +1918,20 @@ def rh_query(task_id, job=None):
             raise ProviderTaskCancelled('RH_TASK_STOPPED')
         raise ProviderTaskFailed("RH_TASK_UNAVAILABLE" if unavailable else "RH_TASK_STOPPED")
     results = r.get("results") or []
-    coins = normalize_rh_coins(r, results)
-    if coins is None and status == "SUCCESS":
-        coins = normalize_rh_coins({}, rh_output_details(task_id))
-    if job is not None and coins is not None:
-        job["rh_coins"] = coins
+    billing = normalize_rh_billing(r, results)
+    usage = r.get("usage") if isinstance(r.get("usage"), dict) else {}
+    if (status == "SUCCESS" and billing.get("rh_coins") is None
+            and str(usage.get("settleMode") or "").strip().upper() in ("", "COIN")):
+        fallback = normalize_rh_billing({}, rh_output_details(task_id))
+        if fallback:
+            billing = fallback
+    if job is not None and billing:
+        unit = billing["rh_billing_unit"]
+        job["rh_billing_unit"] = unit
+        job.pop("rh_coins" if unit == "POINT" else "rh_points", None)
+        field = "rh_points" if unit == "POINT" else "rh_coins"
+        if billing.get(field) is not None:
+            job[field] = billing[field]
     if status == "FAILED":
         if job is not None:
             job.update(provider_status='FAILED', provider_finished=time.time())
@@ -1892,19 +1943,23 @@ def rh_query(task_id, job=None):
 
 
 def backfill_rh_coins(job):
-    """Fill billing metadata for one completed provider task at most once."""
-    if job.get("rh_coins") not in (None, ""):
-        return job["rh_coins"]
+    """Fill either billing unit once; revisit coin-only checks predating POINT support."""
+    def amount():
+        billing = public_rh_billing(job)
+        return billing["rh_points"] if billing["rh_billing_unit"] == "POINT" else billing["rh_coins"]
+    if amount() is not None:
+        return amount()
     if job.get("status") not in ("done", "error") or not job.get("rh_task_id"):
         return None
-    if job.get("rh_coins_checked"):
+    if job.get("rh_billing_checked"):
         return None
+    job["rh_billing_checked"] = True
     job["rh_coins_checked"] = True
     try:
         rh_query(job["rh_task_id"], job=job)
     except Exception:
-        return job.get("rh_coins")
-    return job.get("rh_coins")
+        return amount()
+    return amount()
 
 
 def backfill_completed_rh_coins():
@@ -1912,9 +1967,10 @@ def backfill_completed_rh_coins():
     with _lock_jobs:
         jobs = list(_jobs.values())
     for job in jobs:
-        before = (job.get("rh_coins"), job.get("rh_coins_checked"))
+        fields = ("rh_coins", "rh_points", "rh_billing_unit", "rh_billing_checked", "rh_coins_checked")
+        before = tuple(job.get(key) for key in fields)
         backfill_rh_coins(job)
-        changed = changed or before != (job.get("rh_coins"), job.get("rh_coins_checked"))
+        changed = changed or before != tuple(job.get(key) for key in fields)
     if changed:
         with _lock_jobs:
             save_jobs()
@@ -3871,6 +3927,7 @@ def video_queue_snapshot(session_id, page='video'):
         for j in active + recent:
             row = {k: j.get(k) for k in ('id', 'workflow', 'wf_name', 'status', 'provider_status', 'progress_pct',
                                         'created', 'elapsed', 'prompt', 'negative_prompt', 'rh_coins', 'queue_revision')}
+            row.update(public_rh_billing(j))
             row.update(media=public_job_media(j.get('media')), params=public_job_params(j),
                        error=public_job_error(j), position=positions.get(j['id']),
                        editable=j.get('status') == 'queued', queue_hold=bool(j.get('queue_hold')))
@@ -3904,8 +3961,9 @@ def video_redo_draft(session_id, job_id, page='video'):
         thumbnails = public_video_thumbnails(job)
     workflow_id = str(snapshot.get('workflow') or '')
     w = WORKFLOWS.get(workflow_id)
-    if not w or w.get('kind') != 'video' or w.get('backend') != 'runninghub':
-        raise ValueError('未知的视频工作流')
+    allowed_kinds = ('rh_workflow', 'ai_app') if page == 'realism' else ('video',)
+    if not w or w.get('kind') not in allowed_kinds or w.get('backend') != 'runninghub':
+        raise ValueError('未知的图片编辑工作流' if page == 'realism' else '未知的视频工作流')
     params = public_job_params(snapshot)
     prompt = str(snapshot.get('prompt') or params.get('prompt') or '')
     negative_prompt = str(snapshot.get('negative_prompt') or params.get('negative') or '')
@@ -4753,13 +4811,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             session_id, _ = self._upload_session(create=False)
             page = 'realism' if path == '/api/image-edit-queue' else 'video'
             return self._send(200, json.dumps(video_queue_snapshot(session_id, page), ensure_ascii=False).encode())
-        if path == '/api/video-redo-draft' or path.startswith('/api/video-redo-draft/'):
+        if any(path == base or path.startswith(base + '/') for base in
+               ('/api/video-redo-draft', '/api/image-edit-redo-draft')):
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
             session_id, _ = self._upload_session(create=False)
             query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
-            job_id = path.split('/api/video-redo-draft/', 1)[1] if path.startswith('/api/video-redo-draft/') else (query.get('job_id') or [''])[0]
+            base = '/api/image-edit-redo-draft' if path.startswith('/api/image-edit-redo-draft') else '/api/video-redo-draft'
+            job_id = path[len(base) + 1:] if path.startswith(base + '/') else (query.get('job_id') or [''])[0]
             try:
-                draft = video_redo_draft(session_id, job_id, 'video')
+                draft = video_redo_draft(session_id, job_id, 'realism' if base == '/api/image-edit-redo-draft' else 'video')
             except LookupError:
                 return self._send(404, b'{"error":"job not found"}')
             except ValueError as error:
@@ -4871,6 +4931,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                 )
                 j = {k: src.get(k) for k in allowed}
+                j.update(public_rh_billing(src))
                 j['images'] = public_job_images(src)
                 j["error"] = public_job_error(src)
                 j["media"] = public_job_media(src.get("media"))
@@ -4958,6 +5019,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                     )
                     j = {k: src.get(k) for k in allowed}
+                    j.update(public_rh_billing(src))
                     j['images'] = public_job_images(src)
                     j["error"] = public_job_error(src)
                     j["media"] = public_job_media(src.get("media"))

@@ -1262,6 +1262,40 @@ def git_runtime_payload_sha256(commit, repository=None, files=None):
     return framed_v1_payload_sha256(payloads)
 
 
+def git_frontend_payload_files(commit, repository=None):
+    """Resolve a commit's complete frontend payload without using checkout assets."""
+    repository = pathlib.Path(repository or BASE)
+    if not re.fullmatch(r"[0-9a-f]{40}", str(commit or "")):
+        raise RuntimeError("frontend release commit must be a full lowercase SHA-1")
+    manifest = json.loads(subprocess.check_output(
+        ["git", "show", f"{commit}:static/app-manifest.json"], cwd=repository,
+    ))
+    assets = manifest.get("assets") if isinstance(manifest, dict) else None
+    if not isinstance(assets, list) or not assets:
+        raise RuntimeError("frontend manifest assets must be a non-empty list")
+    manifest_paths = []
+    for asset in assets:
+        if (not isinstance(asset, str)
+                or not re.fullmatch(r"/static/assets/[A-Za-z0-9_-][A-Za-z0-9_.-]*", asset)):
+            raise RuntimeError("frontend manifest asset path invalid")
+        manifest_paths.append(asset[1:])
+    if len(manifest_paths) != len(set(manifest_paths)):
+        raise RuntimeError("frontend manifest contains duplicate assets")
+    tree_output = subprocess.check_output(
+        ["git", "ls-tree", "-r", "-z", "--name-only", commit, "--", "static/assets"],
+        cwd=repository, text=True, encoding="utf-8",
+    )
+    if not tree_output.endswith("\0"):
+        raise RuntimeError("frontend commit assets are absent or unreadable")
+    tree_paths = tree_output[:-1].split("\0")
+    if (any(not re.fullmatch(r"static/assets/[A-Za-z0-9_-][A-Za-z0-9_.-]*", path)
+            for path in tree_paths) or len(tree_paths) != len(set(tree_paths))):
+        raise RuntimeError("frontend commit asset paths invalid or duplicated")
+    if set(manifest_paths) != set(tree_paths):
+        raise RuntimeError("frontend manifest assets do not match the commit tree")
+    return ("static/app.html", "static/app-manifest.json", *sorted(tree_paths))
+
+
 def validate_dreamapi_runtime_payload(record, repository=None, require_current=True):
     repository = pathlib.Path(repository or BASE)
     errors = []
@@ -2481,7 +2515,7 @@ def reviewed_studio_v2_patch(tested_commit, current_head):
     try:
         if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STUDIO_V2_RUNTIME_SHA256:
             return False
-        frontend = tuple(p for p in RELEASE_RELATIVE_PATHS if p.startswith('static/assets/') or p in ('static/app.html', 'static/app-manifest.json'))
+        frontend = git_frontend_payload_files(current_head)
         if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STUDIO_V2_FRONTEND_SHA256:
             return False
         for path in NATIVE_RUNTIME_PAYLOAD_FILES:
@@ -2711,6 +2745,24 @@ def configure_ssh_transport(client):
         raise RuntimeError("SSH transport is not active after authentication")
     transport.set_keepalive(SSH_KEEPALIVE_INTERVAL)
     return transport
+
+
+def ssh_transport_active(client):
+    """Observe connection liveness without reopening or trusting a new host."""
+    try:
+        transport = client.get_transport()
+        return transport is not None and transport.is_active()
+    except Exception:
+        return False
+
+
+def staging_connection_active(client, sftp):
+    if not ssh_transport_active(client):
+        return False
+    try:
+        return not sftp.get_channel().closed
+    except Exception:
+        return False
 
 
 def _bootstrap_fence_probe_source():
@@ -3620,6 +3672,13 @@ def stage_file_resilient(client, sftp, local, remote, transaction, data):
             return staged
         except Exception as error:
             last_error = error
+            # A closed channel cannot recover by writing to that same handle.
+            # Abort before preparing/swapping live files; only owner-checked
+            # lock cleanup may establish a fresh authenticated connection.
+            if not staging_connection_active(client, sftp):
+                raise RuntimeError(
+                    "release staging connection closed; upload aborted before live file replacement"
+                ) from error
             if attempt == 3:
                 raise
             time.sleep(2 ** attempt)
@@ -4474,12 +4533,10 @@ def pinned_host_key_policy(paramiko):
     return PinnedSHA256Policy()
 
 
-def open_release_ssh():
-    """Connect with the pinned host key and the ignored deploy key; the caller closes it."""
+def connect_release_ssh(creds, deploy_key):
+    """Use the same pinned host and already loaded identity for cleanup reconnects."""
     import paramiko
 
-    creds = json.loads((BASE / "tools" / "creds.json").read_text(encoding="utf-8"))
-    deploy_key = paramiko.Ed25519Key.from_private_key_file(str(DEPLOY_SSH_KEY_PATH))
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(pinned_host_key_policy(paramiko))
     try:
@@ -4492,6 +4549,32 @@ def open_release_ssh():
         client.close()
         raise
     return client
+
+
+def open_release_ssh():
+    """Connect with the pinned host key and the ignored deploy key; the caller closes it."""
+    import paramiko
+
+    creds = json.loads((BASE / "tools" / "creds.json").read_text(encoding="utf-8"))
+    deploy_key = paramiko.Ed25519Key.from_private_key_file(str(DEPLOY_SSH_KEY_PATH))
+    return connect_release_ssh(creds, deploy_key)
+
+
+def release_lock_after_disconnect(transaction, creds, deploy_key):
+    """Retry only owner-verified unlocking, never an uncertain release operation."""
+    client = connect_release_ssh(creds, deploy_key)
+    try:
+        # release_release_lock checks this transaction's owner on the server
+        # before removal. A replaced/absent lock must never be swept away.
+        release_release_lock(client, transaction)
+    finally:
+        primary_error = sys.exc_info()[1]
+        try:
+            client.close()
+        except BaseException as close_error:
+            if primary_error is None:
+                raise
+            primary_error.add_note(f"cleanup SSH connection close failed: {close_error}")
 
 
 def live_release_marker(commit, files, payloads):
@@ -4905,6 +4988,7 @@ def deploy(files, payloads, public_base=PUBLIC_BASE,
                 rollback_uncertain = False
             raise
     finally:
+        primary_error = sys.exc_info()[1]
         cleanup_errors = []
         if sftp is not None:
             try:
@@ -4916,13 +5000,25 @@ def deploy(files, payloads, public_base=PUBLIC_BASE,
                 try:
                     release_release_lock(client, transaction)
                 except BaseException as error:
-                    cleanup_errors.append(error)
+                    if isinstance(error, Exception) and not ssh_transport_active(client):
+                        try:
+                            # This branch is unreachable while rollback is
+                            # uncertain. Never reconnect to resume swapping.
+                            release_lock_after_disconnect(transaction, creds, deploy_key)
+                        except BaseException as reconnect_error:
+                            reconnect_error.add_note("release lock cleanup could not be verified")
+                            cleanup_errors.append(reconnect_error)
+                    else:
+                        cleanup_errors.append(error)
         finally:
             try:
                 client.close()
             except BaseException as error:
                 cleanup_errors.append(error)
-        if cleanup_errors and sys.exc_info()[0] is None:
+        if cleanup_errors and primary_error is not None:
+            for error in cleanup_errors:
+                primary_error.add_note(f"release cleanup failed: {error}")
+        elif cleanup_errors:
             primary = cleanup_errors[0]
             for secondary in cleanup_errors[1:]:
                 primary.add_note(str(secondary))

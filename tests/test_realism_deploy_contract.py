@@ -1372,6 +1372,99 @@ def test_studio_v2_exception_accepts_only_the_reviewed_commit():
     assert not module.reviewed_studio_v2_patch(tested, 'a826f3a47367d5617726b1a7c20b2002898bf1de')
 
 
+def test_studio_v2_historical_frontend_pin_survives_a_different_checkout_build(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (
+        'static/app.html', 'static/app-manifest.json', 'static/assets/unreviewed-new-build.js',
+    ))
+    frontend = module.git_frontend_payload_files(STUDIO_V2_HEAD)
+    assert frontend[:2] == ('static/app.html', 'static/app-manifest.json')
+    assert 'static/assets/unreviewed-new-build.js' not in frontend
+    assert module.git_runtime_payload_sha256(STUDIO_V2_HEAD, files=frontend) == (
+        '0fefa59697d9d1f4db46cb201a2819fc38b1af95f5c47e1c12fa6bd74ec60cf0')
+    assert module.REVIEWED_STUDIO_V2_FRONTEND_SHA256 == (
+        '0fefa59697d9d1f4db46cb201a2819fc38b1af95f5c47e1c12fa6bd74ec60cf0')
+    assert module.reviewed_studio_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STUDIO_V2_HEAD)
+
+
+def mock_historical_frontend_git(monkeypatch, module, manifest, tree_paths):
+    from types import SimpleNamespace
+    commit = 'a' * 40
+
+    def check_output(args, **kwargs):
+        assert kwargs['cwd'] == module.BASE
+        if args == ['git', 'show', commit + ':static/app-manifest.json']:
+            return json.dumps(manifest).encode('utf-8')
+        assert args == ['git', 'ls-tree', '-r', '-z', '--name-only', commit, '--', 'static/assets']
+        return ''.join(path + '\0' for path in tree_paths)
+
+    monkeypatch.setattr(module, 'subprocess', SimpleNamespace(
+        **{**vars(subprocess), 'check_output': check_output}))
+    return commit
+
+
+def test_historical_frontend_payload_covers_the_exact_tree_in_stable_order(monkeypatch):
+    module = load_module()
+    commit = mock_historical_frontend_git(monkeypatch, module,
+        {'assets': ['/static/assets/z.js', '/static/assets/a.css']},
+        ['static/assets/z.js', 'static/assets/a.css'])
+    assert module.git_frontend_payload_files(commit) == (
+        'static/app.html', 'static/app-manifest.json', 'static/assets/a.css', 'static/assets/z.js')
+
+
+@pytest.mark.parametrize('manifest,tree_paths', [
+    ({'assets': ['/static/assets/a.js']}, ['static/assets/a.js', 'static/assets/unlisted.js']),
+    ({'assets': ['/static/assets/a.js', '/static/assets/missing.js']}, ['static/assets/a.js']),
+    ({'assets': ['/static/assets/a.js', '/static/assets/a.js']}, ['static/assets/a.js']),
+    ({'assets': ['/static/assets/a.js']}, ['static/assets/a.js', 'static/assets/a.js']),
+    ({'assets': []}, []),
+    ({'assets': '/static/assets/a.js'}, ['static/assets/a.js']),
+    ({'assets': [None]}, ['static/assets/a.js']),
+    ({'assets': ['static/assets/a.js']}, ['static/assets/a.js']),
+    ({'assets': ['//static/assets/a.js']}, ['static/assets/a.js']),
+    ({'assets': ['/static/assets/../server.py']}, ['static/assets/../server.py']),
+    ({'assets': ['/static/assets/a.js?other=1']}, ['static/assets/a.js?other=1']),
+    ({'assets': ['/static/assets/a.js#other']}, ['static/assets/a.js#other']),
+    ({'assets': ['/static/assets/%2e%2e']}, ['static/assets/%2e%2e']),
+    ({'assets': ['/static/assets/a\\b.js']}, ['static/assets/a\\b.js']),
+    ({'assets': ['/static/assets/a.js']}, ['static/assets/nested/a.js']),
+], ids=['unlisted-tree-asset', 'missing-tree-asset', 'duplicate-manifest', 'duplicate-tree',
+        'empty-assets', 'non-list-assets', 'non-string-asset', 'relative-url', 'double-slash',
+        'traversal', 'query', 'fragment', 'encoded-path', 'backslash', 'nested-tree-path'])
+def test_historical_frontend_payload_rejects_incomplete_or_invalid_inventory(monkeypatch, manifest, tree_paths):
+    module = load_module()
+    commit = mock_historical_frontend_git(monkeypatch, module, manifest, tree_paths)
+    with pytest.raises(RuntimeError, match='frontend'):
+        module.git_frontend_payload_files(commit)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', lambda *a, **k: module.REVIEWED_STUDIO_V2_RUNTIME_SHA256)
+    assert not module.reviewed_studio_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, commit)
+
+
+def test_studio_v2_rejects_an_unreviewed_frontend_even_with_a_complete_commit_inventory(monkeypatch):
+    module = load_module()
+    assets = ['static/assets/unreviewed-new-build.js']
+    manifest = {'assets': ['/' + path for path in assets]}
+    commit = mock_historical_frontend_git(monkeypatch, module, manifest, assets)
+    payloads = {
+        'static/app.html': b'<script src="/static/assets/unreviewed-new-build.js"></script>',
+        'static/app-manifest.json': json.dumps(manifest).encode('utf-8'),
+        assets[0]: b'window.unreviewedBuild = true;',
+    }
+    checked = []
+
+    def digest(candidate, **kwargs):
+        assert candidate == commit
+        files = kwargs['files']
+        if files == module.NATIVE_RUNTIME_PAYLOAD_FILES:
+            return module.REVIEWED_STUDIO_V2_RUNTIME_SHA256
+        checked.append(files)
+        return module.framed_v1_payload_sha256({path: payloads[path] for path in files})
+
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_studio_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, commit)
+    assert checked == [('static/app.html', 'static/app-manifest.json', *assets)]
+
+
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_studio_v2_exception_rejects_drift(monkeypatch, changed_payload):
     module = load_module()

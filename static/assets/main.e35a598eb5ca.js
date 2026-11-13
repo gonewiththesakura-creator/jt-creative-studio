@@ -1,7 +1,7 @@
 import "/static/assets/retired-upload-storage.04c0ee0da954.js";
 import "/static/assets/accretion-layout.a830549b14d2.js";
 import {createRouter} from "/static/assets/router.41e204aedabd.js";
-import {initializeAccount} from "/static/assets/account.e36bd2dc0d72.js";
+import {initializeAccount} from "/static/assets/account.d2d9c7a3c9e9.js";
 import {initializeLoginScene,revealWorkbenchFromLogin} from "/static/assets/login-scene.659131d536e8.js";
 const manifest=JSON.parse(document.getElementById('appManifest').textContent);
 window.jtApp={router:null,metrics:{renderers:0,firstFrame:null}};

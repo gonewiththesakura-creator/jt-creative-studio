@@ -41,7 +41,15 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          # 2026-11-12: creator record clearing and the administrator's showcase cards; covered in
                          # test_creator_clear_and_showcase_http and the real-server walkthrough.
                          'clear_creator_ui','creator_record_cleared','_showcase_read','_showcase_write','_showcase_image_kind',
-                         'public_showcase','showcase_admin'}
+                         'public_showcase','showcase_admin',
+                         # 2026-11-12: fixed public RH rejection guidance is covered by
+                         # test_cloud_public_errors; terminal/uncertain outcomes by test_cloud_failure_states.
+                         'public_job_error',
+                         # POINT/COIN validation, query persistence and once-only history backfill are covered
+                         # by test_generic_rh_workflow_runtime; owner-only sanitized API amounts by
+                         # test_membership_http; all three page labels by test_video_catalog_sections_and_results.
+                         'normalize_rh_amount','normalize_rh_coins','normalize_rh_billing','public_rh_billing',
+                         'rh_query','backfill_rh_coins','backfill_completed_rh_coins'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
                         '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES'}

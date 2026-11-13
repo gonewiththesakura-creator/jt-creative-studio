@@ -87,6 +87,87 @@ def browser():
         browser.close()
 
 
+def render_library_runtime(page, html):
+    """Exercise generated library handlers with local fixtures and no provider calls."""
+    page.route("**/*", lambda route: route.fulfill(status=200, content_type="text/html", body=""))
+    page.goto("http://workbench.test")
+    render_without_network(page, html)
+    page.add_script_tag(content="""
+        const WFS = [], workflows = [];
+        const histOverlay = document.getElementById('histOverlay');
+        const favOverlay = document.getElementById('favOverlay');
+        let historyVersion = 0, favoriteVersion = 0, favoriteTimer = null;
+        window.fixtureRows = []; window.fallbackJobs = [];
+        async function api(url) {
+            if (url.startsWith('/api/jobs?')) return window.fixtureRows;
+            if (url.startsWith('/api/job/')) return window.fixtureFull;
+            if (url === '/api/favorites') return [];
+            throw new Error('Unexpected request: ' + url);
+        }
+        function renderTaskResult(job) { window.fallbackJobs.push(job.id); }
+        function jobConfigurationText() { return '测试配置'; }
+    """ + "\n".join(js_function(html, name) for name in (
+        "safeMediaUrl", "resultMediaKind", "sourceThumbnail", "configurationDetails", "videoCoinText"
+    )) + "\nasync " + js_function(html, "history") + "\nasync " + js_function(html, "favorites"))
+
+
+@pytest.mark.parametrize("name,label", [("realism", "图片编辑"), ("video", "视频")])
+def test_rebuilt_libraries_keep_titles_and_empty_states(browser, built_pages, name, label):
+    page = browser.new_page()
+    try:
+        render_library_runtime(page, built_pages[name])
+        page.evaluate("async () => { await history(); await favorites(); }")
+        assert page.locator('#histOverlay h2').inner_text() == label + ' · 作品库'
+        assert page.locator('#favOverlay h2').inner_text() == label + ' · 收藏'
+        assert page.locator('#histList p').inner_text() == '还没有' + label + '记录，生成后会出现在这里。'
+        assert page.locator('#favList').inner_text() == '还没有' + label + '收藏。在结果上点收藏，它就会出现在这里。'
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("name", ["realism", "video"])
+@pytest.mark.parametrize("handled", [True, False])
+def test_rebuilt_library_requests_lightbox_and_keeps_fallback(browser, built_pages, name, handled):
+    page = browser.new_page()
+    try:
+        render_library_runtime(page, built_pages[name])
+        result = page.evaluate("""async handled => {
+            window.fixtureRows = [{id:'fixture-job',status:'done',created:1,wf_name:'测试作品',params:{}}];
+            window.fixtureFull = {id:'fixture-job',images:[
+                {url:'/result/movie.mp4',file:'movie.mp4',file_type:'video/mp4'},
+                {url:'/result/archive.zip',file:'archive.zip',file_type:'application/zip'},
+                {url:'/result/image.png',preview_url:'/preview/image.webp',file:'image.png',file_type:'image/png'}
+            ]};
+            const events = [];
+            window.addEventListener('jt:lightbox', event => {
+                events.push({cancelable:event.cancelable,items:event.detail.items});
+                if (handled) event.preventDefault();
+            });
+            histOverlay.classList.add('open');
+            await history();
+            const button = document.querySelector('.history-summary button');
+            await button.onclick();
+            return {events, fallbackJobs:window.fallbackJobs,
+                libraryOpen:histOverlay.classList.contains('open'), disabled:button.disabled};
+        }""", handled)
+        assert result['disabled'] is False
+        assert result['libraryOpen'] is handled
+        assert result['fallbackJobs'] == ([] if handled else ['fixture-job'])
+        assert len(result['events']) == 1
+        event = result['events'][0]
+        assert event['cancelable'] is True
+        assert event['items'] == [
+            {'kind': 'video', 'src': 'http://workbench.test/result/movie.mp4',
+             'full': 'http://workbench.test/result/movie.mp4', 'jobId': 'fixture-job', 'index': 0,
+             'label': '测试作品 · movie.mp4'},
+            {'kind': 'image', 'src': 'http://workbench.test/preview/image.webp',
+             'full': 'http://workbench.test/result/image.png', 'jobId': 'fixture-job', 'index': 2,
+             'label': '测试作品 · image.png'},
+        ]
+    finally:
+        page.close()
+
+
 @pytest.mark.parametrize("name", ["realism", "video"])
 @pytest.mark.parametrize("width", [320, 390, 820])
 def test_phone_footer_stays_in_flow_and_long_tasks_fit(browser, built_pages, name, width):

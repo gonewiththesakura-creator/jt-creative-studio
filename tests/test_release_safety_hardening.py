@@ -344,6 +344,9 @@ def test_staging_retries_on_one_sftp_channel_and_byte_verifies(monkeypatch):
             return bytes(stored)
 
     class SFTP:
+        def get_channel(self):
+            return types.SimpleNamespace(closed=False)
+
         def open(self, path, mode):
             opens.append((path, mode))
             return RemoteFile(mode)
@@ -351,7 +354,7 @@ def test_staging_retries_on_one_sftp_channel_and_byte_verifies(monkeypatch):
     commands = []
     fsyncs = []
     sleeps = []
-    client = object()
+    client = types.SimpleNamespace(get_transport=lambda: types.SimpleNamespace(is_active=lambda: True))
     sftp = SFTP()
     transaction = {"stage_root": module.REMOTE_ROOT + "/tx/stage"}
     remote = module.REMOTE_ROOT + "/static/index.html"
@@ -369,6 +372,31 @@ def test_staging_retries_on_one_sftp_channel_and_byte_verifies(monkeypatch):
     assert sleeps == [2]
     assert fsyncs == [staged]
     assert any(command.startswith("chmod 0600") for command in commands)
+
+
+@pytest.mark.parametrize("ssh_active,channel_closed", [(False, False), (True, True)])
+def test_staging_does_not_retry_a_closed_connection(monkeypatch, ssh_active, channel_closed):
+    module = load_module()
+    opens, sleeps = [], []
+    client = types.SimpleNamespace(get_transport=lambda: types.SimpleNamespace(is_active=lambda: ssh_active))
+
+    class SFTP:
+        def get_channel(self):
+            return types.SimpleNamespace(closed=channel_closed)
+
+        def open(self, path, mode):
+            opens.append((path, mode))
+            raise OSError("Socket is closed")
+
+    monkeypatch.setattr(module, "command", lambda *args: "")
+    monkeypatch.setattr(module.time, "sleep", sleeps.append)
+    transaction = {"stage_root": module.REMOTE_ROOT + "/tx/stage"}
+    with pytest.raises(RuntimeError, match="upload aborted before live file replacement") as failure:
+        module.stage_file_resilient(client, SFTP(), Path("payload"), module.REMOTE_ROOT + "/payload",
+                                    transaction, b"immutable payload")
+    assert isinstance(failure.value.__cause__, OSError)
+    assert len(opens) == 1 and sleeps == []
+    assert opens[0][0] == module.REMOTE_ROOT + "/tx/stage/payload"
 
 
 def test_default_release_fails_closed_without_the_remote_drain_contract():
@@ -764,12 +792,14 @@ def test_mutating_release_rolls_back_base_exceptions_before_unlocking():
 def _exercise_interrupted_deploy(monkeypatch, tmp_path, rollback_error=None,
                                  final_idle_error=None, isolation_error=None,
                                  restore_error=None, acquire_error=None,
-                                 fence_error=None, drained_idle_error=None):
+                                 fence_error=None, drained_idle_error=None,
+                                 rollback_disconnect=False):
     module = load_module()
     local = tmp_path / "payload"
     local.write_bytes(b"new")
     remote = module.REMOTE_ROOT + "/payload"
     events = []
+    disconnected = []
 
     class FakeSFTP:
         def posix_rename(self, source, destination):
@@ -788,7 +818,7 @@ def _exercise_interrupted_deploy(monkeypatch, tmp_path, rollback_error=None,
 
         def get_transport(self):
             return types.SimpleNamespace(
-                is_active=lambda: True,
+                is_active=lambda: not disconnected,
                 set_keepalive=lambda interval: events.append(("keepalive", interval)),
             )
 
@@ -875,6 +905,8 @@ def _exercise_interrupted_deploy(monkeypatch, tmp_path, rollback_error=None,
 
     def rollback(*args, **kwargs):
         events.append("rollback")
+        if rollback_disconnect:
+            disconnected.append(True)
         if rollback_error is not None:
             raise rollback_error
 
@@ -951,6 +983,15 @@ def test_keyboard_interrupt_keeps_lock_when_rollback_fails(monkeypatch, tmp_path
     assert "emergency-stop" in events
     assert "start-drain-off" not in events
     assert "unlock" not in events
+
+
+def test_uncertain_disconnected_rollback_never_reconnects_to_unlock(monkeypatch, tmp_path):
+    events = _exercise_interrupted_deploy(
+        monkeypatch, tmp_path, rollback_error=OSError("rollback response lost"),
+        rollback_disconnect=True,
+    )
+    assert "rollback-failed" in events and "unlock" not in events
+    assert events.count("connect") == 1
 
 
 def test_new_job_at_final_idle_gate_restores_watchdog_without_stopping_panel(monkeypatch, tmp_path):
@@ -2017,3 +2058,161 @@ def test_a_failed_marker_write_does_not_undo_a_verified_release(monkeypatch, tmp
     events = _exercise_completed_deploy(monkeypatch, tmp_path, marker_error=RuntimeError("disk full"))
     assert "unlock" in events and "rolling-back" not in events
     assert "LIVE_RELEASE_MARKER_FAILED disk full" in capsys.readouterr().out
+
+
+def _exercise_staging_disconnect(monkeypatch, tmp_path, *, changed_owner=False,
+                                 reconnect_error=None, wrong_host_key=False):
+    """Lose the first transport during an actual staging write, before any swap."""
+    module = load_module()
+    events, clients, credential_reads = [], [], []
+    identity = object()
+    credentials = {"host": "fixture-host", "port": 2244, "user": "fixture-user"}
+    transaction = module.new_release_transaction()
+    owner = "another-release" if changed_owner else transaction["id"]
+
+    class SFTP:
+        def __init__(self, client):
+            self.client = client
+
+        def get_channel(self):
+            return types.SimpleNamespace(closed=not self.client.active)
+
+        def open(self, path, mode):
+            events.append(("stage-write", path, mode))
+            self.client.active = False
+            raise OSError("Socket is closed")
+
+        def close(self):
+            events.append("sftp-close")
+
+    class Client:
+        def __init__(self):
+            self.active = True
+            self.index = len(clients)
+            clients.append(self)
+
+        def set_missing_host_key_policy(self, policy):
+            self.policy = policy
+            events.append(("policy", self.index, type(policy).__name__))
+
+        def connect(self, *args, **kwargs):
+            events.append(("connect", self.index, args, kwargs))
+            if self.index and reconnect_error is not None:
+                raise reconnect_error
+            if self.index and wrong_host_key:
+                self.policy.missing_host_key(self, "fixture-host", types.SimpleNamespace(
+                    asbytes=lambda: b"untrusted-host-key"))
+
+        def get_transport(self):
+            return types.SimpleNamespace(is_active=lambda: self.active,
+                set_keepalive=lambda seconds: events.append(("keepalive", self.index, seconds)))
+
+        def open_sftp(self):
+            events.append(("sftp", self.index))
+            return SFTP(self)
+
+        def close(self):
+            self.active = False
+            events.append(("close", self.index))
+
+    monkeypatch.setitem(sys.modules, "paramiko", types.SimpleNamespace(
+        Ed25519Key=types.SimpleNamespace(from_private_key_file=lambda path: identity),
+        MissingHostKeyPolicy=object, SSHException=RuntimeError, SSHClient=Client))
+    monkeypatch.setattr(module.pathlib.Path, "read_text", lambda self, **kwargs:
+        credential_reads.append(str(self)) or json.dumps(credentials))
+    monkeypatch.setattr(module, "new_release_transaction", lambda: transaction)
+    monkeypatch.setattr(module, "acquire_release_lock", lambda *args: events.append("lock"))
+    monkeypatch.setattr(module, "capture_watchdog_state", lambda *args: {})
+    for name in ("require_persistent_release_drain_contract", "require_release_start_draining_unset"):
+        monkeypatch.setattr(module, name, lambda *args: None)
+    for name in ("backup_release", "set_release_start_draining", "enable_remote_release_drain",
+                 "isolate_watchdog", "rollback_release", "write_live_release_marker"):
+        monkeypatch.setattr(module, name, lambda *args, _name=name, **kwargs:
+            pytest.fail(_name + " must not run after a staging disconnect"))
+
+    def command(client, text, **kwargs):
+        if not client.active:
+            events.append("closed-command")
+            raise OSError("SSH session not active")
+        if "rm -rf" in text:
+            # Exercise the production unlock function. It must check the exact
+            # owner before its only destructive command, even on a new client.
+            assert text.index('test "$(cat ') < text.index("rm -rf")
+            assert shlex.quote(transaction["id"]) in text
+            events.append("owner-check")
+            if owner != transaction["id"]:
+                raise RuntimeError("remote command failed (1): owner changed")
+            events.append("unlock")
+        return ""
+
+    monkeypatch.setattr(module, "command", command)
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: pytest.fail("closed connection must not retry"))
+    path = tmp_path / "payload"
+    with pytest.raises(RuntimeError, match="upload aborted before live file replacement") as failure:
+        module.deploy({path: module.REMOTE_ROOT + "/payload"}, {path: b"reviewed bytes"})
+    assert len(credential_reads) == 1
+    return module, events, clients, failure.value, credentials, identity
+
+
+def test_staging_disconnect_reconnects_only_to_unlock_its_owned_transaction(monkeypatch, tmp_path):
+    module, events, clients, failure, credentials, identity = _exercise_staging_disconnect(monkeypatch, tmp_path)
+    assert len(clients) == 2
+    connects = [item for item in events if isinstance(item, tuple) and item[0] == "connect"]
+    assert len(connects) == 2 and connects[0][2:] == connects[1][2:]
+    args, kwargs = connects[1][2:]
+    assert args == (credentials["host"],)
+    assert kwargs == {"port": 2244, "username": "fixture-user", "pkey": identity,
+                      "timeout": 30, "allow_agent": False, "look_for_keys": False}
+    assert ("policy", 1, "PinnedSHA256Policy") in events
+    assert ("keepalive", 1, module.SSH_KEEPALIVE_INTERVAL) in events
+    assert events.count("owner-check") == events.count("unlock") == 1
+    assert [e for e in events if isinstance(e, tuple) and e[0] == "sftp"] == [("sftp", 0)]
+    assert events.index("unlock") < events.index(("close", 1))
+    assert all(not client.active for client in clients)
+    assert isinstance(failure.__cause__, OSError)
+
+
+def test_staging_cleanup_never_removes_a_lock_with_a_changed_owner(monkeypatch, tmp_path):
+    _, events, clients, failure, _, _ = _exercise_staging_disconnect(monkeypatch, tmp_path, changed_owner=True)
+    assert len(clients) == 2 and "owner-check" in events and "unlock" not in events
+    assert any("owner changed" in note for note in failure.__notes__)
+    assert all(not client.active for client in clients)
+
+
+@pytest.mark.parametrize("wrong_host_key", [False, True])
+def test_failed_cleanup_reconnect_preserves_the_primary_error_and_lock(monkeypatch, tmp_path, wrong_host_key):
+    _, events, clients, failure, _, _ = _exercise_staging_disconnect(
+        monkeypatch, tmp_path, wrong_host_key=wrong_host_key,
+        reconnect_error=None if wrong_host_key else OSError("network unavailable"))
+    assert len(clients) == 2 and "owner-check" not in events and "unlock" not in events
+    expected = "host key mismatch" if wrong_host_key else "network unavailable"
+    assert any(expected in note for note in failure.__notes__)
+    assert all(not client.active for client in clients)
+
+
+@pytest.mark.parametrize("owner_rejected", [False, True])
+def test_cleanup_connection_close_cannot_hide_an_owner_rejection(monkeypatch, owner_rejected):
+    module = load_module()
+    owner_error = RuntimeError("owner changed")
+    close_error = OSError("cleanup close failed")
+    events = []
+
+    def unlock(client, transaction):
+        events.append("owner-check")
+        if owner_rejected:
+            raise owner_error
+
+    def close():
+        events.append("close")
+        raise close_error
+
+    client = types.SimpleNamespace(close=close)
+    monkeypatch.setattr(module, "connect_release_ssh", lambda *args: client)
+    monkeypatch.setattr(module, "release_release_lock", unlock)
+    with pytest.raises(Exception) as failure:
+        module.release_lock_after_disconnect({"id": "fixture-release"}, {}, object())
+    assert events == ["owner-check", "close"]
+    assert failure.value is (owner_error if owner_rejected else close_error)
+    if owner_rejected:
+        assert any("cleanup SSH connection close failed: cleanup close failed" in note
+                   for note in failure.value.__notes__)

@@ -265,28 +265,58 @@ def test_packaged_creator_results_fit_full_image_and_preserve_gallery_loading(tm
         expect(history.locator('.gallery-thumb img:visible')).to_have_count(4)
         assert_uncropped(history,'history-desktop')
         expect(history.locator('.gallery-actions a')).to_have_attribute('href',images[0]['url'])
-        # Stage-2 stream: 4 stream images + the hidden result panel the page still renders (1 view + 4 thumbs)
-        # + 1 per enlarge (3 viewports); history reuses them. Previously 6. Originals are never fetched.
-        # 2026-11-10 (owner decision, stage 3): galleries load only once on screen, so the hidden result panel
-        # fetches nothing; the stream loads 4 and opening history loads its own 1 view + 4 thumbs. 12 -> 9.
-        # 2026-11-11: the creator library lists picture cards, one small thumbnail per record (4 here). 9 -> 13.
-        # 2026-11-12: how often the same preview is fetched again (enlarging, the library card) depends on the
-        # browser's memory cache: 13 when this file runs alone, 10 in two full runs on a busy machine. What must
-        # hold is that only the four view-size and four thumbnail-size previews are ever requested, 13 at most.
-        previews=[url.split('/api/rh-preview/')[1] for method,url in requests if '/api/rh-preview/' in url]
-        assert set(previews)=={f'test/{index}?size={size}' for index in range(4) for size in ('view','thumb')}, previews
-        assert 8<=len(previews)<=13, previews
-        assert not [url for method,url in requests if '/api/result-media/' in url]
+        # The stream, enlarge view and library cards may share browser-cached previews.
+        # Check the exact URL inventory, then isolate the gallery's first selection and
+        # repeat selections instead of depending on one aggregate network-request total.
+        allowed_previews={'http://fixture.test'+image[key] for image in images
+                          for key in ('preview_url','thumb_url')}
+
+        def preview_counts():
+            previews=Counter()
+            for method,url in requests:
+                path=urlparse(url).path
+                assert not path.startswith('/api/result-media/'), url
+                if path.startswith('/api/rh-preview/'):
+                    assert method=='GET' and url in allowed_previews, (method,url)
+                    previews[url]+=1
+            assert set(previews)==allowed_previews, previews
+            return previews
+
+        image=history.locator('.gallery-result-image')
+
+        def assert_selected(index):
+            expect(image).to_have_attribute('alt','结果 '+str(index+1))
+            expect(image).to_have_attribute('data-media-url','http://fixture.test'+images[index]['preview_url'])
+            expect(image).to_be_visible()
+            expect(image).to_have_js_property('naturalWidth',860)
+            expect(image).to_have_js_property('naturalHeight',1536)
+            expect(history.locator('.gallery-actions a')).to_have_attribute('href',images[index]['url'])
+            src=image.get_attribute('src')
+            assert src.startswith('blob:'), src
+            return src
+
+        first_blob=assert_selected(0)
+        before_selection=preview_counts()
         history.get_by_role('button',name='查看结果 3',exact=True).click()
-        expect(history.locator('.gallery-result-image')).to_be_visible()
+        third_blob=assert_selected(2)
+        after_selection=preview_counts()
+        added=after_selection-before_selection
+        assert added in (Counter(),Counter({'http://fixture.test'+images[2]['preview_url']:1})), added
         history.get_by_role('button',name='查看结果 1',exact=True).click()
-        expect(history.locator('.gallery-result-image')).to_be_visible()
-        # +1: history's 查看结果 3 is the gallery loader's first load of that view (the old test had loaded it from the main viewer).
-        assert len([url for method,url in requests if '/api/rh-preview/' in url])==14
+        assert assert_selected(0)==first_blob
+        assert preview_counts()==after_selection
+        # Previously viewed results retain their decoded blob and perform no new fetch,
+        # including when a browser-cache hit hid the first selection's network request.
+        history.get_by_role('button',name='查看结果 3',exact=True).click()
+        assert assert_selected(2)==third_blob
+        history.get_by_role('button',name='查看结果 1',exact=True).click()
+        assert assert_selected(0)==first_blob
+        assert preview_counts()==after_selection
         page.screenshot(path=str(tmp_path/'packaged-gallery-desktop.png'))
         page.set_viewport_size({'width':320,'height':760})
         assert_uncropped(history,'history-mobile')
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        assert preview_counts()==after_selection
         page.screenshot(path=str(tmp_path/'packaged-gallery-mobile.png'))
         assert not errors
         browser.close()

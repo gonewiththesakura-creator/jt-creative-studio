@@ -6,6 +6,7 @@ the path that used to leave "当前套餐并发已满" on every later submission
 """
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -543,4 +544,121 @@ def test_admin_showcase_picture_and_name_reach_the_scheme_cards(browser, site, t
         # The fixture server does not ship the stock style thumbnails; opening the style sheet logs their 404s.
         assert [p for p in page.problems if 'WebGL' not in p and '404' not in p] == []
     finally:
+        context.close()
+
+
+@pytest.mark.parametrize('selections', [('showcase',), ('showcase', 'users', 'renewals'), ('showcase', 'plans')])
+def test_admin_slow_initial_load_follows_the_last_tab_click(browser, site, monkeypatch, selections):
+    """A click during the first plans GET survives; rapid clicks load only the last target."""
+    entered, release = threading.Event(), threading.Event()
+    original = site.store.list_plans
+    plan_reads, showcase_reads = [], []
+
+    def delayed_plans(*args, **kwargs):
+        plan_reads.append(True)
+        if len(plan_reads) == 1:
+            entered.set()
+            assert release.wait(10), 'the test must release its slow plans request'
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(site.store, 'list_plans', delayed_plans)
+    site.gateway.showcase_callback = lambda *_: showcase_reads.append(True) or {'items': {}}
+    context, page = sign_in(browser, site, site.admin_code)
+    try:
+        page.locator('#sideAdminOpen').click()
+        assert entered.wait(5), 'the initial plans request did not start'
+        expect(page.locator('#membershipAdminContent')).to_have_attribute('aria-busy', 'true')
+        for selected in selections:
+            button = page.locator(f'[data-admin-tab="{selected}"]')
+            expect(button).to_be_enabled()
+            button.click()
+        release.set()
+        last = selections[-1]
+        expect(page.locator(f'[data-admin-tab="{last}"]')).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('#membershipAdminStatus')).to_have_text('')
+        expect(page.locator('#membershipAdminContent')).to_have_attribute('aria-busy', 'false')
+        assert len(plan_reads) == (1 if last == 'plans' else 2), 'returning to the loading tab cancels the queued switch'
+        assert len(showcase_reads) == (1 if last == 'showcase' else 0)
+        if last == 'showcase':
+            expect(page.locator('[data-showcase="member-video"]')).to_be_visible()
+        elif last == 'renewals':
+            expect(page.locator('#adminCodeForm button[type=submit]')).to_have_text('生成续费码')
+        assert [p for p in page.problems if 'WebGL' not in p] == []
+    finally:
+        release.set()
+        context.close()
+
+
+def test_admin_close_discards_queued_tab_and_late_load(browser, site, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    original = site.store.list_plans
+    plan_reads, showcase_reads = [], []
+
+    def delayed_plans(*args, **kwargs):
+        plan_reads.append(True)
+        if len(plan_reads) == 1:
+            entered.set()
+            assert release.wait(10), 'the test must release its old plans request'
+            result = [dict(plan, name='STALE_PLANS') for plan in original(*args, **kwargs)]
+            return result
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(site.store, 'list_plans', delayed_plans)
+    site.gateway.showcase_callback = lambda *_: showcase_reads.append(True) or {'items': {}}
+    context, page = sign_in(browser, site, site.admin_code)
+    try:
+        page.locator('#sideAdminOpen').click()
+        assert entered.wait(5)
+        page.locator('[data-admin-tab="showcase"]').click()
+        page.locator('#membershipAdminClose').click()
+        expect(page.locator('#membershipAdmin')).to_be_hidden()
+        page.locator('#sideAdminOpen').click()
+        expect(page.locator('#membershipAdminStatus')).to_have_text('')
+        expect(page.locator('[data-admin-tab="plans"]')).to_have_attribute('aria-pressed', 'true')
+        with page.expect_response(lambda response: response.url.endswith('/api/admin/membership/plans'), timeout=5000) as completed:
+            release.set()
+        assert completed.value.status == 200
+        # A stale read is rejected immediately after fetch resolves, before its body is consumed.
+        # Do not wait for response.finished(): the caller deliberately never reads this old body.
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+        expect(page.locator('#adminPlanSelect')).not_to_contain_text('STALE_PLANS')
+        expect(page.locator('[data-admin-tab="plans"]')).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('#membershipAdminContent')).to_have_attribute('aria-busy', 'false')
+        assert showcase_reads == [], 'a closed dialog must discard its queued navigation'
+        assert len(plan_reads) == 2
+    finally:
+        release.set()
+        context.close()
+
+
+def test_admin_write_disables_tab_navigation_until_the_result_arrives(browser, site, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+    context, page = sign_in(browser, site, site.admin_code)
+    try:
+        page.locator('#sideAdminOpen').click()
+        expect(page.locator('#membershipAdminStatus')).to_have_text('')
+        page.locator('[data-admin-tab="codes"]').click()
+        expect(page.locator('#membershipAdminStatus')).to_have_text('')
+        original = site.store.issue_access_codes
+
+        def delayed_issue(*args, **kwargs):
+            entered.set()
+            assert release.wait(10), 'the test must release its code-creation request'
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(site.store, 'issue_access_codes', delayed_issue)
+        page.locator('#adminCodeForm button[type=submit]').click()
+        assert entered.wait(5)
+        for target in ('plans', 'codes', 'renewals', 'users', 'reservations', 'showcase'):
+            expect(page.locator(f'[data-admin-tab="{target}"]')).to_be_disabled()
+        # Even a scripted click cannot change which code type this in-flight write targets.
+        page.locator('[data-admin-tab="renewals"]').evaluate('button => button.click()')
+        expect(page.locator('[data-admin-tab="codes"]')).to_have_attribute('aria-pressed', 'true')
+        release.set()
+        expect(page.locator('#membershipAdminStatus')).to_have_text('登录激活码已生成，请复制保存。')
+        expect(page.locator('#adminIssued')).to_be_visible()
+        expect(page.locator('[data-admin-tab="renewals"]')).to_be_enabled()
+        expect(page.locator('[data-admin-tab="codes"]')).to_have_attribute('aria-pressed', 'true')
+    finally:
+        release.set()
         context.close()

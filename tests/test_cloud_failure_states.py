@@ -112,3 +112,24 @@ def test_unknown_submit_transport_failure_retains_capacity_reservation(panel, mo
     assert job['status'] == 'error' and job['queue_hold'] is True
     assert 'provider_failure_confirmed_at' not in job
     assert not panel.video_redoable(job) and panel._cloud_slot_used(job)
+
+
+@pytest.mark.parametrize('code', ['380', '460', '461'])
+def test_unknown_rejection_without_task_id_does_not_retry_or_confirm_failure(
+        panel, monkeypatch, code):
+    calls = []
+
+    def reject(request, **kwargs):
+        calls.append(request.full_url)
+        return {'taskId': '', 'status': '', 'errorCode': code,
+                'errorMessage': 'Unknown error, please retry or contact support'}
+
+    monkeypatch.setattr(panel, '_provider_json_request', reject)
+    monkeypatch.setattr(panel.time, 'sleep', lambda _: pytest.fail('must not retry'))
+    with pytest.raises(RuntimeError, match=code) as caught:
+        panel.rh_submit('fixture-workflow', [])
+    assert not isinstance(caught.value, panel.ProviderTaskFailed)
+    assert len(calls) == 1
+    assert not panel._cloud_failure_confirmed({
+        'status': 'error', 'generation_backend': 'cloud', 'error': str(caught.value),
+    })

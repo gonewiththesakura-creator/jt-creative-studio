@@ -1,3 +1,4 @@
+import copy
 import time
 import pytest
 from test_server_review_regressions import panel, SESSION_ID, running_server, json_request, session_cookie
@@ -85,3 +86,94 @@ def test_image_redo_expired_media_and_running_task_rejected(panel):
                 'redo_job_id': original['id'], 'client_request_id':'image-invalid-redo-'+state,
             }, cookie=session_cookie(panel))
             assert status == expected
+
+
+def completed_image_edit(panel, workflow_id='qwen21_wardrobe'):
+    workflow = panel.WORKFLOWS[workflow_id]
+    media = {key: key + '.png' for key in workflow.get('rh_media', {})}
+    params = {key: 'Restore this image configuration' for key in ('prompt', 'instruction', 'requirements')
+              if key in workflow.get('rh_params', {})}
+    _, params = panel.normalize_rh_workflow_inputs(workflow, media, params)
+    job = dict(id='aabbcc123456', workflow=workflow_id, wf_name=workflow['name'],
+               style_id='realism', generation_backend='cloud', status='done',
+               provider_status='SUCCESS', created=time.time() - 100, params=params,
+               media=media, provider_media={key: 'api/private-' + name for key, name in media.items()},
+               queue_media_expires=time.time() + 300,
+               request_session_hash=panel._session_hash(SESSION_ID), images=[])
+    panel._jobs[job['id']] = job
+    return job
+
+
+@pytest.mark.parametrize('workflow_id', ['qwen21_wardrobe', 'realcomic', 'realism_4k_text'])
+def test_image_edit_redo_draft_preserves_owner_ttl_and_never_enqueues(panel, monkeypatch, workflow_id):
+    original = completed_image_edit(panel, workflow_id)
+    before = copy.deepcopy(panel._jobs)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Reading an image-edit draft must not enqueue or contact a provider')
+
+    for name in ('dispatch_video_queue', 'run_job', 'rh_submit', 'rh_submit_ai_app',
+                 'rh_submit_single_image_graph'):
+        monkeypatch.setattr(panel, name, forbidden)
+    workflow = panel.WORKFLOWS[workflow_id]
+    with running_server(panel) as httpd:
+        for path in ('/api/image-edit-redo-draft?job_id=', '/api/image-edit-redo-draft/'):
+            status, draft, _ = json_request(httpd, 'GET', path + original['id'], cookie=session_cookie(panel))
+            assert status == 200, draft
+            assert draft['workflow'] == workflow_id
+            assert draft['params'] == panel.public_job_params(original)
+            assert draft['expires'] == original['queue_media_expires']
+            assert 'api/private-' not in str(draft)
+            tokens = {key: item['token'] for key, item in draft['media'].items()}
+            resolved, names = panel.resolve_upload_capabilities(workflow, tokens, SESSION_ID, draft['params'])
+            assert resolved == original['provider_media'] and names == original['media']
+            for token in tokens.values():
+                saved = panel._upload_capabilities[panel._upload_token_hash(token)]
+                assert saved['expires'] == original['queue_media_expires']
+            if tokens:
+                with pytest.raises(ValueError, match='session mismatch'):
+                    panel.resolve_upload_capabilities(workflow, tokens, 'other-owner-session-123456', draft['params'])
+        assert panel._jobs == before
+
+
+def test_image_edit_redo_draft_rejects_nonowner_wrong_page_and_unresolved_jobs(panel):
+    original = completed_image_edit(panel)
+    with running_server(panel) as httpd:
+        path = '/api/image-edit-redo-draft?job_id=' + original['id']
+        status, _, _ = json_request(httpd, 'GET', path,
+                                    cookie=session_cookie(panel, 'other-owner-session-123456'))
+        assert status == 404
+        status, _, _ = json_request(httpd, 'GET', '/api/image-edit-redo-draft', cookie=session_cookie(panel))
+        assert status == 404
+        status, _, _ = json_request(httpd, 'GET', '/api/video-redo-draft?job_id=' + original['id'],
+                                    cookie=session_cookie(panel))
+        assert status == 409
+        for state in ('queued', 'running', 'recovering'):
+            original['status'] = state
+            status, body, _ = json_request(httpd, 'GET', path, cookie=session_cookie(panel))
+            assert status == 409 and '暂不能重做' in body['error']
+        original.update(status='done', style_id='video', workflow='h3_edit_n')
+        status, body, _ = json_request(httpd, 'GET', path, cookie=session_cookie(panel))
+        assert status == 409 and '所属工作台' in body['error']
+        original['style_id'] = 'realism'
+        status, body, _ = json_request(httpd, 'GET', path, cookie=session_cookie(panel))
+        assert status == 409 and '图片编辑工作流' in body['error']
+    assert list(panel._jobs) == [original['id']]
+    assert not panel._upload_capabilities
+
+
+def test_expired_image_edit_redo_draft_restores_params_without_reissuing_media(panel):
+    original = completed_image_edit(panel)
+    original['queue_media_expires'] = time.time() - 10
+    before = copy.deepcopy(original)
+    with running_server(panel) as httpd:
+        status, draft, _ = json_request(httpd, 'GET', '/api/image-edit-redo-draft?job_id=' + original['id'],
+                                        cookie=session_cookie(panel))
+    assert status == 200 and draft['expired'] is True
+    assert draft['params'] == panel.public_job_params(original)
+    for key, item in draft['media'].items():
+        assert item['filename'] == original['media'][key]
+        assert item['expires'] == original['queue_media_expires']
+        assert item['expired'] is True and item['valid'] is False and item['token'] is None
+    assert not panel._upload_capabilities
+    assert panel._jobs == {original['id']: before}

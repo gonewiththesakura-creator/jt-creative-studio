@@ -433,7 +433,7 @@ document.querySelector('.preview-stage').addEventListener('scroll',()=>requestAn
 function fmtTime(s){s=Math.floor(s);const m=String(Math.floor(s/60)).padStart(2,'0'),ss=String(s%60).padStart(2,'0');return m+':'+ss}
 function refreshTaskCount(){const n=tasks.size;document.getElementById('taskCount').textContent=n+' 个任务（最多2个并发）'}
 function taskStatusText(j){const s=j.provider_status||j.status;if(j.status==='done')return '✓ 完成';if(j.status==='error')return '✗ 失败';if(s==='SUBMITTING')return '排队中…';if(s==='RUNNING')return '生成中…';return s||'处理中…'}
-function videoCoinText(j){if(j.rh_coins!==null&&j.rh_coins!==undefined&&j.rh_coins!=='')return'RH币：'+String(j.rh_coins);return(j.status==='done'||j.status==='error')?'RH币：未返回':'RH币：统计中'}
+function videoCoinText(j){const unit=j.rh_billing_unit,point=unit==='POINT',amount=String((point?j.rh_points:j.rh_coins)??''),valid=(!unit||point||unit==='COIN')&&amount.length<=64&&/^[0-9]+(?:\.[0-9]+)?$/.test(amount);return(point?'RH积分：':valid||unit==='COIN'?'RH币：':'RH费用：')+(valid?amount:['done','error','cancelled'].includes(j.status)?'未返回':'统计中')}
 function taskStatusClass(j){if(j.status==='done')return 'done';if(j.status==='error')return 'err';return ''}
 function canRedoVideoTask(job){return job?.redoable??(['done','error','cancelled'].includes(job?.status)&&!job.queue_hold&&(!job.cancel_requested||job.cancel_confirmed)&&!['RUNNING','QUEUED','RECOVERING','SUBMITTING'].includes(job.provider_status))}
 function taskGroup(key){

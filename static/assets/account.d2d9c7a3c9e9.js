@@ -1,6 +1,6 @@
 import {accountFetch,configureAccountRequests} from "/static/assets/api.e4581fedd51a.js";
 import {setStorageAccount} from "/static/assets/account-storage.0c5081b9ad66.js";
-import {initializeMembershipAdmin} from "/static/assets/membership-admin.7a139631c22d.js";
+import {initializeMembershipAdmin} from "/static/assets/membership-admin.fcadc3c8339e.js";
 import {showLoginScene,markLoginTransition,consumeLoginTransition,prepareLoginEntry,revealWorkbenchImmediately} from "/static/assets/login-scene.659131d536e8.js";
 
 const template=`<section class="account-gate" id="accountGate" aria-labelledby="accountGateTitle">

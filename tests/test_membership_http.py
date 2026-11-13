@@ -151,6 +151,45 @@ def put_job(env, owner="alice", job_id="a" * 12, status="done", **changes):
     return job
 
 
+@pytest.mark.parametrize("scope,workflow,queue", [
+    ("creator", "anima02", None), ("realism", "member-workflow", "/api/image-edit-queue"),
+    ("video", "member-video", "/api/video-queue"),
+])
+def test_task_point_billing_is_unit_safe_and_owner_only(membership_env, scope, workflow, queue):
+    env = membership_env
+    job_id = "a" * 12
+    put_job(env, job_id=job_id, workflow=workflow, style_id="cold" if scope == "creator" else scope,
+            video_queued=scope != "creator", rh_billing_unit="POINT", rh_points="4.93", rh_coins="64",
+            provider_usage={"token": "private-billing-token"}, rh_billing_checked=True)
+    paths = ["/api/jobs?scope=" + scope, "/api/job/" + job_id] + ([queue] if queue else [])
+    for path in paths:
+        status, result, _ = json_request(env, "GET", path, user="alice")
+        assert status == 200
+        row = result[0] if isinstance(result, list) else result["jobs"][0] if "jobs" in result else result
+        assert {key: row[key] for key in ("rh_billing_unit", "rh_points", "rh_coins")} == {
+            "rh_billing_unit": "POINT", "rh_points": "4.93", "rh_coins": None,
+        }
+        for private in ("provider_usage", "private-billing-token", "rh_billing_checked"):
+            assert private not in json.dumps(result)
+        other_status, other_result, _ = json_request(env, "GET", path, user="bob")
+        if path.startswith("/api/job/"):
+            assert other_status == 404
+        else:
+            assert other_status == 200 and (other_result if isinstance(other_result, list) else other_result["jobs"]) == []
+
+
+def test_public_task_billing_drops_malformed_amounts_and_keeps_legacy_coins(membership_env):
+    env = membership_env
+    first = put_job(env, job_id="a" * 12, rh_billing_unit="POINT", rh_points={"token": "private-charge"})
+    put_job(env, job_id="b" * 12, rh_coins="23.5")
+    status, rows, _ = json_request(env, "GET", "/api/jobs?scope=video", user="alice")
+    assert status == 200
+    billing = {row["id"]: {key: row[key] for key in ("rh_billing_unit", "rh_points", "rh_coins")} for row in rows}
+    assert billing[first["id"]] == {"rh_billing_unit": "POINT", "rh_points": None, "rh_coins": None}
+    assert billing["b" * 12] == {"rh_billing_unit": "COIN", "rh_points": None, "rh_coins": "23.5"}
+    assert "private-charge" not in json.dumps(rows)
+
+
 @pytest.mark.parametrize("method,path,payload", [
     ("GET", "/api/jobs", None), ("GET", "/api/job/aaaaaaaaaaaa", None),
     ("GET", "/api/video-queue", None), ("GET", "/api/favorites", None),
