@@ -107,6 +107,8 @@ BOOTSTRAP_FENCE_UNIT_BYTES = (
 SSH_HOST_KEY_SHA256 = "SHA256:TBBAqO1joLOjtttAHJaGdmYYolwwvpkDJaFXGqKEgWA"
 DEPLOY_SSH_KEY_PATH = BASE / "tools" / "id_ed25519"
 SSH_KEEPALIVE_INTERVAL = 15
+STAGING_FILES_PER_CONNECTION = 40
+MAX_STAGING_DISCONNECT_RECONNECTS = 2
 PUBLIC_LARGE_VERIFY_TIMEOUT = 15 * 60
 PUBLIC_RESPONSE_MAX_BYTES = 16 * 1024 * 1024
 PUBLIC_GZIP_WIRE_OVERHEAD = 64 * 1024
@@ -3785,8 +3787,8 @@ def stage_file_resilient(client, sftp, local, remote, transaction, data):
         except Exception as error:
             last_error = error
             # A closed channel cannot recover by writing to that same handle.
-            # Abort before preparing/swapping live files; only owner-checked
-            # lock cleanup may establish a fresh authenticated connection.
+            # Fail immediately on this handle. Only the outer, pre-backup
+            # staging loop can establish a guarded new session and retry bytes.
             if not staging_connection_active(client, sftp):
                 raise RuntimeError(
                     "release staging connection closed; upload aborted before live file replacement"
@@ -4646,7 +4648,7 @@ def pinned_host_key_policy(paramiko):
 
 
 def connect_release_ssh(creds, deploy_key):
-    """Use the same pinned host and already loaded identity for cleanup reconnects."""
+    """Use the same pinned host and loaded identity for staging or cleanup."""
     import paramiko
 
     client = paramiko.SSHClient()
@@ -4687,6 +4689,76 @@ def release_lock_after_disconnect(transaction, creds, deploy_key):
             if primary_error is None:
                 raise
             primary_error.add_note(f"cleanup SSH connection close failed: {close_error}")
+
+
+def require_unprepared_staging_transaction(client, transaction):
+    """Prove this exact owned transaction has not begun backup or preparation."""
+    owner = str(transaction.get("id", ""))
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}", owner):
+        raise ValueError("invalid staging transaction owner")
+    root = RELEASE_TRANSACTIONS_DIR + "/" + owner
+    expected = {"root": root, "stage_root": root + "/stage", "backup_root": root + "/backup",
+                "manifest": root + "/manifest.json", "manifest_sha256": root + "/manifest.sha256"}
+    if any(transaction.get(key) != value for key, value in expected.items()):
+        raise ValueError("staging transaction paths do not match its owner")
+    script = f"""import os,pathlib,stat
+lock=pathlib.Path({RELEASE_LOCK_DIR!r});root=pathlib.Path({root!r})
+stage=root/'stage';backup=root/'backup'
+for directory in (pathlib.Path({REMOTE_ROOT!r}),pathlib.Path({RELEASE_TRANSACTIONS_DIR!r}),lock,root,stage,backup):
+    if directory.is_symlink() or not directory.is_dir(): raise RuntimeError('unsafe staging transaction directory')
+owner=lock/'owner'
+if owner.is_symlink() or not owner.is_file() or owner.read_bytes()!={(owner + chr(10)).encode()!r}: raise RuntimeError('staging lock owner changed')
+if {{p.name for p in lock.iterdir()}}!={{'owner'}}: raise RuntimeError('unexpected release lock contents')
+if {{p.name for p in root.iterdir()}}!={{'stage','backup'}}: raise RuntimeError('staging transaction is prepared or has unexpected metadata')
+if any(backup.iterdir()): raise RuntimeError('staging transaction backup already started')
+def walk_error(error): raise error
+for current,dirs,files in os.walk(stage,onerror=walk_error):
+    for name in dirs+files:
+        entry=pathlib.Path(current)/name
+        mode=entry.lstat().st_mode
+        if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)): raise RuntimeError('unsafe staged entry')
+print('STAGING_TRANSACTION_UNPREPARED')
+"""
+    if command(client, "python3 -c " + shlex.quote(script)).strip() != "STAGING_TRANSACTION_UNPREPARED":
+        raise RuntimeError("staging transaction could not be verified")
+
+
+def require_staging_reconnect_safe(client, transaction):
+    """Observe only: never reload systemd, acquire a lock, drain or stop work."""
+    require_unprepared_staging_transaction(client, transaction)
+    require_persistent_release_drain_contract(client, reload=False)
+    require_release_start_draining_unset(client, reload=False)
+    if command(client, "systemctl is-active comfy-panel || true").strip() != "active":
+        raise RuntimeError("staging reconnect requires the live service to remain active")
+    wait_for_loopback_live(client, timeout=20)
+    # Check ownership/preparation again after the health and contract probes.
+    require_unprepared_staging_transaction(client, transaction)
+
+
+def replace_staging_connection(client, sftp, transaction, creds, deploy_key):
+    """Return new handles only after guarded setup and closing the old handles.
+
+    A failed setup leaves the caller's original variables untouched for its
+    owner-checked finally cleanup. This helper may only be called before backup.
+    """
+    replacement = connect_release_ssh(creds, deploy_key)
+    replacement_sftp = None
+    try:
+        require_staging_reconnect_safe(replacement, transaction)
+        replacement_sftp = replacement.open_sftp()
+        if not staging_connection_active(replacement, replacement_sftp):
+            raise RuntimeError("replacement staging connection is not active")
+        sftp.close()
+        client.close()
+        return replacement, replacement_sftp
+    except BaseException as error:
+        for handle in (replacement_sftp, replacement):
+            if handle is not None:
+                try:
+                    handle.close()
+                except BaseException as close_error:
+                    error.add_note(f"replacement staging connection cleanup failed: {close_error}")
+        raise
 
 
 def live_release_marker(commit, files, payloads):
@@ -4864,8 +4936,39 @@ def deploy(files, payloads, public_base=PUBLIC_BASE,
         remote_parent_paths = sorted({str(pathlib.PurePosixPath(remote).parent) for remote in remote_paths})
         command(client, "mkdir -p -- " + " ".join(shlex.quote(path) for path in remote_parent_paths))
         sftp = client.open_sftp()
+        staged_files = 0
+        staging_disconnect_reconnects = 0
         for local, remote in files.items():
-            stage_file_resilient(client, sftp, local, remote, transaction, payloads[local])
+            while True:
+                try:
+                    stage_file_resilient(client, sftp, local, remote, transaction, payloads[local])
+                    break
+                except Exception as staging_error:
+                    # Replaying immutable bytes in stage is safe only while this
+                    # transaction has no backup/manifest/phase. Never extend this
+                    # recovery block to preparation, draining, backup or swapping.
+                    if bootstrap_drain_contract or staging_connection_active(client, sftp):
+                        raise
+                    if staging_disconnect_reconnects >= MAX_STAGING_DISCONNECT_RECONNECTS:
+                        staging_error.add_note("release staging reconnect limit reached")
+                        raise
+                    staging_disconnect_reconnects += 1
+                    try:
+                        client, sftp = replace_staging_connection(
+                            client, sftp, transaction, creds, deploy_key)
+                    except Exception as recovery_error:
+                        staging_error.add_note(f"staging reconnect failed: {recovery_error}")
+                        for note in getattr(recovery_error, "__notes__", ()):
+                            staging_error.add_note(note)
+                        raise staging_error
+                    print(f"STAGING_RECONNECTED {staging_disconnect_reconnects} completed={staged_files}", flush=True)
+            staged_files += 1
+            if (not bootstrap_drain_contract and len(files) > STAGING_FILES_PER_CONNECTION
+                    and (staged_files % STAGING_FILES_PER_CONNECTION == 0 or staged_files == len(files))):
+                # Bound continuous connection exposure and start backup with a
+                # fresh session. This does not establish why a disconnect occurred.
+                client, sftp = replace_staging_connection(client, sftp, transaction, creds, deploy_key)
+                print(f"STAGING_CONNECTION_ROTATED completed={staged_files}/{len(files)}", flush=True)
 
         staged_server = transaction_file(transaction, REMOTE_ROOT + "/server.py", "stage")
         command(client, f"python3 -m py_compile {shlex.quote(staged_server)}")

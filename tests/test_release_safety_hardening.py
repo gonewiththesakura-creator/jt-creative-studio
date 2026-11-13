@@ -2064,6 +2064,9 @@ def _exercise_staging_disconnect(monkeypatch, tmp_path, *, changed_owner=False,
                                  reconnect_error=None, wrong_host_key=False):
     """Lose the first transport during an actual staging write, before any swap."""
     module = load_module()
+    # Exercise the existing fail-closed cleanup once the global stage-only
+    # recovery budget is exhausted. Separate tests cover guarded recovery.
+    monkeypatch.setattr(module, "MAX_STAGING_DISCONNECT_RECONNECTS", 0)
     events, clients, credential_reads = [], [], []
     identity = object()
     credentials = {"host": "fixture-host", "port": 2244, "user": "fixture-user"}
@@ -2216,3 +2219,284 @@ def test_cleanup_connection_close_cannot_hide_an_owner_rejection(monkeypatch, ow
     if owner_rejected:
         assert any("cleanup SSH connection close failed: cleanup close failed" in note
                    for note in failure.value.__notes__)
+
+
+@pytest.mark.parametrize("dirty", [
+    None, "owner", "lock-entry", "phase", "manifest.json", "manifest.sha256",
+    "phase.tmp-unfinished", "bootstrap-drain-state.json", "completed", "backup-file", "backup-dir", "walk-denied",
+])
+def test_staging_reconnect_requires_exact_owner_and_an_unprepared_transaction(monkeypatch, tmp_path, dirty):
+    import contextlib
+    import io
+    module = load_module()
+    remote = tmp_path / "panel"
+    monkeypatch.setattr(module, "REMOTE_ROOT", remote.as_posix())
+    monkeypatch.setattr(module, "RELEASE_TRANSACTIONS_DIR", (remote / ".release-transactions").as_posix())
+    monkeypatch.setattr(module, "RELEASE_LOCK_DIR", (remote / ".release.lock").as_posix())
+    tx = module.new_release_transaction()
+    lock = Path(module.RELEASE_LOCK_DIR)
+    lock.mkdir(parents=True)
+    (lock / "owner").write_bytes((tx["id"] + "\n").encode())
+    Path(tx["stage_root"]).mkdir(parents=True)
+    Path(tx["backup_root"]).mkdir()
+    (Path(tx["stage_root"]) / "partial").write_bytes(b"possibly unfinished stage bytes")
+    if dirty == "owner":
+        (lock / "owner").write_text("another-owner\n")
+    elif dirty == "lock-entry":
+        (lock / "extra").touch()
+    elif dirty == "backup-file":
+        (Path(tx["backup_root"]) / ".hidden").touch()
+    elif dirty == "backup-dir":
+        (Path(tx["backup_root"]) / "empty").mkdir()
+    elif dirty and dirty != "walk-denied":
+        (Path(tx["root"]) / dirty).touch()
+
+    def command(client, text):
+        args = shlex.split(text)
+        assert args[:2] == ["python3", "-c"]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), monkeypatch.context() as patch:
+            if dirty == "walk-denied":
+                import os
+
+                def denied_walk(path, onerror=None):
+                    if onerror:
+                        onerror(PermissionError("stage directory is unreadable"))
+                    return iter(())
+
+                patch.setattr(os, "walk", denied_walk)
+            exec(compile(args[2], "<staging-guard>", "exec"), {})
+        return output.getvalue()
+
+    monkeypatch.setattr(module, "command", command)
+    if dirty:
+        with pytest.raises(PermissionError if dirty == "walk-denied" else RuntimeError):
+            module.require_unprepared_staging_transaction(object(), tx)
+    else:
+        module.require_unprepared_staging_transaction(object(), tx)
+
+
+@pytest.mark.parametrize("changed", ["id", "root", "stage_root", "backup_root", "manifest", "manifest_sha256"])
+def test_staging_reconnect_rejects_mismatched_transaction_paths_before_contact(monkeypatch, changed):
+    module = load_module()
+    tx = module.new_release_transaction()
+    tx[changed] += "-changed"
+    monkeypatch.setattr(module, "command", lambda *args: pytest.fail("invalid transaction contacted server"))
+    with pytest.raises(ValueError, match="staging transaction"):
+        module.require_unprepared_staging_transaction(object(), tx)
+
+
+@pytest.mark.parametrize("service", ["active", "inactive", "activating", ""])
+def test_staging_reconnect_rechecks_owner_contract_and_live_without_mutation(monkeypatch, service):
+    module = load_module()
+    events = []
+    monkeypatch.setattr(module, "require_unprepared_staging_transaction", lambda *args: events.append("owner"))
+    monkeypatch.setattr(module, "require_persistent_release_drain_contract",
+                        lambda client, reload: events.append(("persistent", reload)))
+    monkeypatch.setattr(module, "require_release_start_draining_unset",
+                        lambda client, reload: events.append(("restart", reload)))
+    monkeypatch.setattr(module, "command", lambda client, text: events.append(text) or service)
+    monkeypatch.setattr(module, "wait_for_loopback_live", lambda *args, **kwargs: events.append("live"))
+    if service == "active":
+        module.require_staging_reconnect_safe(object(), {})
+        assert events == ["owner", ("persistent", False), ("restart", False),
+                          "systemctl is-active comfy-panel || true", "live", "owner"]
+    else:
+        with pytest.raises(RuntimeError, match="remain active"):
+            module.require_staging_reconnect_safe(object(), {})
+        assert events[-1] == "systemctl is-active comfy-panel || true"
+
+
+@pytest.mark.parametrize("failure_at", [None, "connect", "guard", "sftp", "dead-channel", "old-sftp-close", "old-client-close"])
+def test_replacement_staging_handles_are_installed_only_after_complete_setup(monkeypatch, failure_at):
+    module = load_module()
+    events = []
+    error = OSError("replacement failed at " + str(failure_at))
+    creds, key, tx = {}, object(), module.new_release_transaction()
+
+    class Handle:
+        def __init__(self, name):
+            self.name = name
+
+        def close(self):
+            events.append(self.name + "-close")
+            if failure_at == self.name + "-close":
+                raise error
+
+    old, old_sftp, new, new_sftp = (Handle(name) for name in ("old-client", "old-sftp", "new-client", "new-sftp"))
+
+    def connect(credentials, identity):
+        assert credentials is creds and identity is key
+        events.append("connect")
+        if failure_at == "connect":
+            raise error
+        return new
+
+    def guard(client, transaction):
+        assert client is new and transaction is tx
+        events.append("guard")
+        if failure_at == "guard":
+            raise error
+
+    def open_sftp():
+        events.append("sftp")
+        if failure_at == "sftp":
+            raise error
+        return new_sftp
+
+    new.open_sftp = open_sftp
+    monkeypatch.setattr(module, "connect_release_ssh", connect)
+    monkeypatch.setattr(module, "require_staging_reconnect_safe", guard)
+    monkeypatch.setattr(module, "staging_connection_active", lambda *args: failure_at != "dead-channel")
+    if failure_at:
+        with pytest.raises(Exception) as failure:
+            module.replace_staging_connection(old, old_sftp, tx, creds, key)
+        assert failure.value is error or failure_at == "dead-channel"
+        if failure_at != "connect":
+            assert events[-1] == "new-client-close"
+        if failure_at not in ("connect", "guard", "sftp"):
+            assert "new-sftp-close" in events
+        if failure_at not in ("old-sftp-close", "old-client-close"):
+            assert not any(event.startswith("old-") for event in events)
+    else:
+        assert module.replace_staging_connection(old, old_sftp, tx, creds, key) == (new, new_sftp)
+        assert events == ["connect", "guard", "sftp", "old-sftp-close", "old-client-close"]
+
+
+def _exercise_staging_recovery(monkeypatch, tmp_path, *, failures=(), recovery_error=None,
+                               active_error=False, count=3, bootstrap=False, budget=2, expected_type=RuntimeError):
+    """Run the actual deployment loop up to backup, never reaching live actions."""
+    module = load_module()
+    events, clients, payload_attempts = [], [], []
+    marker = RuntimeError("backup boundary reached")
+    stage_error = RuntimeError("stage upload aborted")
+    original = OSError("original socket lost")
+    stage_error.__cause__ = original
+
+    class SFTP:
+        def __init__(self, client):
+            self.client = client
+
+        def get_channel(self):
+            return types.SimpleNamespace(closed=not self.client.active)
+
+        def close(self):
+            events.append(("sftp-close", self.client.index))
+
+    class Client:
+        def __init__(self):
+            self.index = len(clients)
+            self.active = True
+            clients.append(self)
+
+        def set_missing_host_key_policy(self, policy):
+            pass
+
+        def connect(self, *args, **kwargs):
+            events.append(("connect", self.index))
+
+        def get_transport(self):
+            return types.SimpleNamespace(is_active=lambda: self.active, set_keepalive=lambda seconds: None)
+
+        def open_sftp(self):
+            return SFTP(self)
+
+        def close(self):
+            self.active = False
+            events.append(("client-close", self.index))
+
+    monkeypatch.setitem(sys.modules, "paramiko", types.SimpleNamespace(
+        Ed25519Key=types.SimpleNamespace(from_private_key_file=lambda path: object()),
+        MissingHostKeyPolicy=object, SSHException=RuntimeError, SSHClient=Client))
+    monkeypatch.setattr(module.pathlib.Path, "read_text", lambda *args, **kwargs:
+                        '{"host":"test","port":22,"user":"test"}')
+    for name in ("require_public_idle", "require_persistent_release_drain_contract", "require_release_start_draining_unset",
+                 "require_bootstrap_drain_contract_absent", "require_bootstrap_fence_capability_absent",
+                 "snapshot_bootstrap_drain_contract", "release_lock_after_disconnect"):
+        monkeypatch.setattr(module, name, lambda *args, **kwargs: None)
+    monkeypatch.setattr(module, "capture_watchdog_state", lambda *args: {})
+    monkeypatch.setattr(module, "acquire_release_lock", lambda *args: events.append("lock"))
+    monkeypatch.setattr(module, "release_release_lock", lambda client, tx: events.append(("unlock", client.index)))
+    monkeypatch.setattr(module, "command", lambda *args, **kwargs: "")
+    monkeypatch.setattr(module, "MAX_STAGING_DISCONNECT_RECONNECTS", budget)
+
+    def stage(client, sftp, local, remote, tx, data):
+        attempt = len(payload_attempts)
+        payload_attempts.append((local, data, client.index))
+        events.append(("stage", local.name, client.index))
+        if attempt in failures:
+            client.active = active_error
+            raise stage_error
+
+    def replace(client, sftp, tx, credentials, key):
+        events.append(("replace", client.index))
+        if recovery_error:
+            raise recovery_error
+        replacement = Client()
+        sftp.close()
+        client.close()
+        return replacement, replacement.open_sftp()
+
+    def backup(*args):
+        events.append("backup")
+        raise marker
+
+    monkeypatch.setattr(module, "stage_file_resilient", stage)
+    monkeypatch.setattr(module, "replace_staging_connection", replace)
+    monkeypatch.setattr(module, "backup_release", backup)
+    for name in ("set_release_start_draining", "enable_remote_release_drain", "isolate_watchdog", "rollback_release"):
+        monkeypatch.setattr(module, name, lambda *args, _name=name, **kwargs: pytest.fail(_name + " replayed"))
+    files = {tmp_path / f"payload-{i}": module.REMOTE_ROOT + f"/payload-{i}" for i in range(count)}
+    with pytest.raises(expected_type) as failure:
+        module.deploy(files, {local: b"immutable:" + local.name.encode() for local in files},
+                      bootstrap_drain_contract=bootstrap)
+    assert all(not client.active for client in clients)
+    return module, events, payload_attempts, failure.value, stage_error, marker
+
+
+def test_staging_disconnect_replays_only_the_current_immutable_file(monkeypatch, tmp_path):
+    _, events, attempts, failure, _, marker = _exercise_staging_recovery(monkeypatch, tmp_path, failures=(1,))
+    assert failure is marker
+    assert [(p.name, i) for p, data, i in attempts] == [
+        ("payload-0", 0), ("payload-1", 0), ("payload-1", 1), ("payload-2", 1)]
+    assert attempts[1][1] == attempts[2][1]
+    assert events.count(("replace", 0)) == 1 and events[-2] == ("unlock", 1)
+
+
+@pytest.mark.parametrize("mode", ["exhausted", "failed-guard", "active-error", "bootstrap"])
+def test_staging_recovery_refusal_preserves_original_failure_and_never_backs_up(monkeypatch, tmp_path, mode):
+    kwargs = {"failures": (0, 1, 2)}
+    if mode == "failed-guard":
+        kwargs["recovery_error"] = RuntimeError("owner or preparation changed")
+    elif mode == "active-error":
+        kwargs["active_error"] = True
+    elif mode == "bootstrap":
+        kwargs["bootstrap"] = True
+    _, events, attempts, failure, stage_error, _ = _exercise_staging_recovery(monkeypatch, tmp_path, **kwargs)
+    assert failure is stage_error and isinstance(failure.__cause__, OSError)
+    assert "backup" not in events
+    replacements = [event for event in events if isinstance(event, tuple) and event[0] == "replace"]
+    assert len(replacements) == (2 if mode == "exhausted" else 1 if mode == "failed-guard" else 0)
+    if mode == "exhausted":
+        assert any("reconnect limit" in note for note in failure.__notes__)
+    elif mode == "failed-guard":
+        assert any("owner or preparation changed" in note for note in failure.__notes__)
+        assert ("unlock", 0) in events  # The original handles were not replaced.
+
+
+def test_staging_rotates_only_at_verified_boundaries_and_before_backup(monkeypatch, tmp_path):
+    _, events, attempts, failure, _, marker = _exercise_staging_recovery(monkeypatch, tmp_path, count=83)
+    assert failure is marker and len(attempts) == 83
+    for number in (40, 80, 83):
+        at = next(i for i, event in enumerate(events) if event == ("stage", f"payload-{number - 1}", (number - 1) // 40))
+        assert events[at + 1][0] == "replace"
+    assert events.index("backup") > max(i for i, event in enumerate(events)
+                                        if isinstance(event, tuple) and event[0] == "replace")
+
+
+def test_staging_recovery_cancellation_is_not_replaced_by_the_upload_error(monkeypatch, tmp_path):
+    cancellation = KeyboardInterrupt("cancel staging")
+    _, events, _, failure, _, _ = _exercise_staging_recovery(
+        monkeypatch, tmp_path, failures=(0,), recovery_error=cancellation, expected_type=KeyboardInterrupt)
+    assert failure is cancellation and "backup" not in events
+    assert ("unlock", 0) in events

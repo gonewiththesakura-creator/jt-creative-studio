@@ -399,7 +399,7 @@ def test_release_creates_every_remote_parent_directory():
     assert "pathlib.PurePosixPath(remote).parent" in source
 
 
-def test_staging_upload_reuses_one_sftp_and_verifies_each_file():
+def test_staging_upload_verifies_each_file_and_rotates_only_before_backup():
     source = SCRIPT.read_text(encoding="utf-8")
     stage = source.split("def stage_file_resilient", 1)[1].split("def backup_release", 1)[0]
     deploy = source.split("def deploy(", 1)[1].split("def parse_args(", 1)[0]
@@ -411,6 +411,9 @@ def test_staging_upload_reuses_one_sftp_and_verifies_each_file():
     assert deploy.index("sftp = client.open_sftp()") < deploy.index(
         "for local, remote in files.items():"
     )
+    assert deploy.index("staged_files += 1") < deploy.index('print(f"STAGING_CONNECTION_ROTATED')
+    assert deploy.index('print(f"STAGING_CONNECTION_ROTATED') < deploy.index("backup_release(")
+    assert "replace_staging_connection" not in deploy.split("backup_release(", 1)[1]
 
 
 def test_watchdog_units_are_installed_and_verified():
