@@ -126,7 +126,7 @@ MIN_PYTEST_FILES = 99
 # 2026-11-11 (Studio v2): three pytest files added, none removed: test_admin_code_login_real_server,
 # test_membership_concurrency_release, test_studio_walkthrough_real_server.
 # 2026-11-18 (RH new API + H3 pose): +tests/test_h3_pose_workflow.py, none removed.
-RELEASE_TEST_INVENTORY_SHA256 = "97bd9a927fec549327e489db914b6147c0d92ed06ddf6cdcd0a2b0016edc33a2"
+RELEASE_TEST_INVENTORY_SHA256 = "015e58c688b4b24b07e5e557a7cd61db5b8c2fb75513b81c53c1c67f452ee33b"
 DREAMAPI_CONTRACT_SHA256 = "d2e692e229a0525590fbbc5ffc4f466faebe70675278d263a44bfd0dffc6f0fa"
 HISTORICAL_DREAMAPI_CONTRACT_SHA256 = "665d283bd420f76f031d9530f1d757f022d6cc16a5c9e9bc315e4966da797959"
 # 2026-10-22: owner-authorized single canary for the accretion release (job a190e498799f, commit ec0c01c).
