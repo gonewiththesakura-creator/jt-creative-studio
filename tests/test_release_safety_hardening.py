@@ -1,9 +1,13 @@
+import hashlib
 import importlib.util
 import gzip
+import os
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shlex
+import stat
+import subprocess
 import sys
 import threading
 import time
@@ -1103,12 +1107,47 @@ def test_live_swap_and_rollback_are_fsynced_before_phase_or_restart():
     rollback = source.split("def rollback_release(", 1)[1].split("def fetch_json", 1)[0]
 
     swap = deploy.split("for remote in remote_paths:", 1)[1].split("for local, remote in files.items():", 1)[0]
-    assert "fsync_remote_file(client, remote)" in swap
+    # 2026-11-18: chmod+fsync for the whole set in one remote call (was two SSH channels per file
+    # while the panel was stopped; the link dropped mid-swap and left production down).
+    assert "finalize_swapped_files(client, swapped)" in swap
+    assert "command(client" not in swap.split("except Exception:", 1)[0]
     assert 'rollback_temp = remote + ".rollback-"' in rollback
     assert "fsync_remote_file(client, rollback_temp)" in rollback
     assert "mv -f --" in rollback
     assert "fsync_remote_file(client, remote)" in rollback
     assert "fsync_remote_directory" in rollback
+
+
+def test_swap_finalize_and_live_digest_scripts_run_in_one_call_each(tmp_path):
+    module = load_module()
+    a = tmp_path / "a.txt"
+    b = tmp_path / "sub" / "b.js"
+    b.parent.mkdir()
+    a.write_bytes(b"alpha")
+    b.write_bytes(b"beta")
+    calls = []
+
+    def run(client, text, **kwargs):
+        calls.append(text)
+        code = shlex.split(text)[2]
+        if os.name == "nt" and "SWAP_FINALIZED" in code:
+            compile(code, "finalize", "exec")  # directory fsync needs POSIX; check it compiles
+            return "SWAP_FINALIZED 2"
+        return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+
+    original = module.command
+    module.command = run
+    try:
+        module.finalize_swapped_files(None, [(str(a), 0o640), (str(b), 0o644)])
+        digests = module.remote_release_digests(None, [str(a), str(b)])
+        with pytest.raises(RuntimeError, match="invalid release mode"):
+            module.finalize_swapped_files(None, [(str(a), 0o17777)])
+    finally:
+        module.command = original
+    assert len(calls) == 2
+    assert digests == {str(a): hashlib.sha256(b"alpha").hexdigest(), str(b): hashlib.sha256(b"beta").hexdigest()}
+    if os.name != "nt":
+        assert stat.S_IMODE(a.stat().st_mode) == 0o640
 
 
 def test_watchdog_restore_is_durable_and_verified():
@@ -1418,6 +1457,9 @@ def test_public_verification_timeout_enters_rollback_and_reopens_drain(monkeypat
     monkeypatch.setattr(module, "isolate_watchdog", lambda *args: events.append("isolate"))
     monkeypatch.setattr(module, "restore_watchdog_state", lambda *args: events.append("restore"))
     monkeypatch.setattr(module, "fsync_remote_file", lambda *args: None)
+    monkeypatch.setattr(module, "finalize_swapped_files", lambda *args: events.append("finalize"))
+    monkeypatch.setattr(module, "remote_release_digests", lambda client, remotes: {
+        remote: hashlib.sha256(remote_payloads[remote]).hexdigest() for remote in remotes})
     monkeypatch.setattr(module, "require_drained_idle", lambda *args, **kwargs:
                         events.append("drained-idle"))
     monkeypatch.setattr(module, "wait_for_remote_release_drain", lambda *args: dict(IDLE_DRAINED))
@@ -2015,7 +2057,7 @@ def _exercise_completed_deploy(monkeypatch, tmp_path, marker_error=None):
                         '{"host":"test","port":22,"user":"test"}')
     quiet = lambda *args, **kwargs: None
     for name in ("require_persistent_release_drain_contract", "require_release_start_draining_unset",
-                 "stage_file_resilient", "fsync_remote_file", "install_watchdog_units",
+                 "stage_file_resilient", "fsync_remote_file", "finalize_swapped_files", "install_watchdog_units",
                  "require_drained_idle", "verify_public_app_shell_release",
                  "verify_public_membership_boundary", "require_release_workflow_names"):
         monkeypatch.setattr(module, name, quiet)
@@ -2042,6 +2084,8 @@ def _exercise_completed_deploy(monkeypatch, tmp_path, marker_error=None):
             raise marker_error
 
     monkeypatch.setattr(module, "write_live_release_marker", marker)
+    monkeypatch.setattr(module, "remote_release_digests", lambda client, remotes: {
+        remote: hashlib.sha256(b"new").hexdigest() for remote in remotes})
     monkeypatch.setattr(module, "command", lambda client, text, **kwargs: "")
     module.deploy(files, {path: b"new" for path in files}, public_base="https://origin.test",
                   release_commit="e" * 40)

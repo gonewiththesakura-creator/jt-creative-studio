@@ -3802,6 +3802,50 @@ def fsync_remote_file(client, path):
     command(client, "python3 -c " + shlex.quote(script))
 
 
+FINALIZE_SWAPPED_FILES_SCRIPT = """import os
+items=ITEMS
+dirs=set()
+for path,mode in items:
+    os.chmod(path,mode)
+    f=open(path,'rb');os.fsync(f.fileno());f.close()
+    dirs.add(os.path.dirname(path))
+for name in sorted(dirs):
+    d=os.open(name,os.O_RDONLY);os.fsync(d);os.close(d)
+print('SWAP_FINALIZED',len(items))
+"""
+
+REMOTE_DIGESTS_SCRIPT = """import hashlib,json
+print(json.dumps({p:hashlib.sha256(open(p,'rb').read()).hexdigest() for p in PATHS},sort_keys=True))
+"""
+
+
+def finalize_swapped_files(client, swapped):
+    """chmod + fsync every swapped file and its directory in ONE remote call.
+
+    Per-file commands cost two SSH channels per file while the panel is stopped;
+    on 2026-11-18 the link dropped mid-way and left production down. One call
+    keeps the stopped window to seconds.
+    """
+    items = [(str(remote), int(mode)) for remote, mode in swapped]
+    for _, mode in items:
+        if not (0 <= mode <= 0o7777):
+            raise RuntimeError("invalid release mode")
+    script = FINALIZE_SWAPPED_FILES_SCRIPT.replace("ITEMS", repr(items))
+    out = command(client, "python3 -c " + shlex.quote(script)).strip()
+    if out != f"SWAP_FINALIZED {len(items)}":
+        raise RuntimeError(f"swap finalize unverified: {out[:200]}")
+
+
+def remote_release_digests(client, remotes):
+    """sha256 of each live file, computed on the server in ONE call (no bulk read-back)."""
+    remotes = [str(remote) for remote in remotes]
+    script = REMOTE_DIGESTS_SCRIPT.replace("PATHS", repr(remotes))
+    digests = json.loads(command(client, "python3 -c " + shlex.quote(script)))
+    if not isinstance(digests, dict) or set(digests) != set(remotes):
+        raise RuntimeError("live digest set mismatch")
+    return digests
+
+
 def fsync_remote_directory(client, path):
     """Flush a remote directory after an entry is removed or renamed."""
     script = (
@@ -5127,26 +5171,27 @@ def deploy(files, payloads, public_base=PUBLIC_BASE,
             if bootstrap_drain_contract:
                 install_bootstrap_drain_contract(client, transaction)
                 require_persistent_release_drain_contract(client)
+            swapped = []
             for remote in remote_paths:
                 staged = transaction_file(transaction, remote, "stage")
-                try:
-                    sftp.posix_rename(staged, remote)
-                except Exception:
-                    command(client, f"mv -f -- {shlex.quote(staged)} {shlex.quote(remote)}")
                 previous = release_manifest.get(remote) or {}
                 mode = previous.get("mode") if previous.get("exists") is True else 0o644
                 if not isinstance(mode, int) or isinstance(mode, bool):
                     raise RuntimeError(f"invalid release mode: {remote}")
-                command(client, f"chmod {mode:04o} -- {shlex.quote(remote)}")
-                fsync_remote_file(client, remote)
+                try:
+                    sftp.posix_rename(staged, remote)
+                except Exception:
+                    command(client, f"mv -f -- {shlex.quote(staged)} {shlex.quote(remote)}")
+                swapped.append((remote, mode))
+            finalize_swapped_files(client, swapped)
 
+            live_digests = remote_release_digests(client, list(files.values()))
             for local, remote in files.items():
                 local_data = payloads[local]
-                with sftp.open(remote, "rb") as handle:
-                    live_data = handle.read()
-                if live_data != local_data:
+                local_digest = hashlib.sha256(local_data).hexdigest()
+                if not hmac.compare_digest(str(live_digests.get(remote) or ""), local_digest):
                     raise RuntimeError(f"live mismatch: {local}")
-                print(local.name, len(local_data), hashlib.sha256(local_data).hexdigest())
+                print(local.name, len(local_data), local_digest)
 
             command(client, "sudo systemctl start comfy-panel", timeout=240)
             drain_enabled = True
