@@ -80,11 +80,14 @@ def build_graph(task, mode, video, person, prompts, total_frames, background=Non
     ``prompts`` is one six-section prompt or one per split segment.
     ``ref_video`` picks what the model sees as <Video 1>: "raw" = source frames scaled to the output
     size (default). Experimental, both failed on 2026-11-18: "blur" (still leaks the source's white
-    shorts and long hair) and "pose" (the skeleton lines get painted into the result). Audio is always
+    shorts and long hair) and "pose" (the skeleton lines get painted into the result). "mask" (person greyed
+    out) and "depth" (grey depth video) were tested 2026-11-18 with the sample replace prompt: both made the
+    model paint the source's white shorts and long hair, because that prompt describes the source person's
+    clothes; they would need a prompt that does not describe the source outfit. Audio is always
     the source track.
     """
-    if ref_video not in ("raw", "blur", "pose"):
-        raise ValueError("ref_video must be raw, blur or pose")
+    if ref_video not in ("raw", "blur", "pose", "mask", "depth"):
+        raise ValueError("ref_video must be raw, blur, pose, mask or depth")
     if task not in ("replace", "transfer"):
         raise ValueError("task must be replace or transfer")
     if isinstance(prompts, str):
@@ -138,6 +141,18 @@ def build_graph(task, mode, video, person, prompts, total_frames, background=Non
             ref_src = [n(12), 0]
         elif ref_video == "pose":
             ref_src = [n(2), 0]
+        elif ref_video == "mask":  # background kept, person area filled with flat grey
+            g[n(12)] = {"class_type": "InspyrenetRembg", "inputs": {"image": [n(1), 0], "torchscript_jit": "default"}}
+            g[n(13)] = {"class_type": "GrowMask", "inputs": {"mask": [n(12), 1], "expand": 16, "tapered_corners": True}}
+            g[n(14)] = {"class_type": "EmptyImage", "inputs": {"width": int(width), "height": int(height),
+                        "batch_size": 1, "color": 0x808080}}
+            g[n(15)] = {"class_type": "ImageCompositeMasked", "inputs": {"destination": [n(1), 0], "source": [n(14), 0],
+                        "x": 0, "y": 0, "resize_source": False, "mask": [n(13), 0]}}
+            ref_src = [n(15), 0]
+        elif ref_video == "depth":  # grey depth video: body shape without clothing colour/texture
+            g[n(12)] = {"class_type": "DepthAnythingV2Preprocessor", "inputs": {"image": [n(1), 0],
+                        "ckpt_name": "depth_anything_v2_vitl.pth", "resolution": 512}}
+            ref_src = [n(12), 0]
         ref = {"clip": ["2", 0], "vae": ["3", 0], "audio_vae": ["4", 0],
                "prompt": prompts[i if len(prompts) > 1 else 0], "width": int(width), "height": int(height),
                "length": length, "ref_image_size": "match", "ref_images.ref_image_0": ["7", 0],
