@@ -7,7 +7,7 @@ submitted again. No API key is printed or stored in the state file.
 import json, os, pathlib, time, urllib.parse, urllib.request, uuid
 
 BASE = "https://www.runninghub.ai/openapi/v2"
-UPLOAD = "https://www.runninghub.cn/task/openapi/upload"
+UPLOAD = "https://www.runninghub.ai/openapi/v2/media/upload/binary"
 STATE = pathlib.Path("/tmp/private_realism_e2e_state.json")
 SOURCE = pathlib.Path("/tmp/private_realism_input.png")
 PAYLOADS = json.loads(os.environ["PRIVATE_REALISM_PAYLOADS"])
@@ -28,11 +28,11 @@ def upload_once(state):
         return (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n').encode()
     def filepart(name, filename):
         return (f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\nContent-Type: image/png\r\n\r\n').encode()
-    body = b"".join([field("apiKey", KEY), field("fileType", "input"), filepart("file", SOURCE.name), SOURCE.read_bytes(), b"\r\n", f"--{boundary}--\r\n".encode()])
+    body = b"".join([filepart("file", SOURCE.name), SOURCE.read_bytes(), b"\r\n", f"--{boundary}--\r\n".encode()])
     request = urllib.request.Request(UPLOAD, data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}", "Authorization": "Bearer " + KEY})
     with urllib.request.urlopen(request, timeout=120) as response:
         result = json.load(response)
-    if result.get("code") != 0 or not (result.get("data") or {}).get("fileName"):
+    if result.get("code") not in (0, 200) or not (result.get("data") or {}).get("fileName"):
         raise RuntimeError(f"upload failed: {result.get('code')} {result.get('msg')}")
     state["uploaded_file"] = result["data"]["fileName"]
     save(state)

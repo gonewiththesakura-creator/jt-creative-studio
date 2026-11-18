@@ -1,0 +1,19 @@
+subject_definitions:
+<Video 1> 是本次输入的源视频片段，包含一位坐在米色沙发上的长发深发女性，背景为黄色墙面。成片将把该源片中的女性主体替换为 <Subject 1>，其余场景、灯光、光位、色彩与背景全部严格沿用 <Video 1> 对应时刻。主体数量、出入画时机、动作、机位与剪辑节奏以 <Video 1> 为准；其余内容全部保留。
+<Subject 1> 是 <Picture 1> 中的女性主体，用于替换 <Video 1> 中的源片女性：年轻女性，面容精致，银白色长直发，身穿带有蓝色蝴蝶结装饰的白色蕾丝女仆风格比基尼，佩戴白色蕾丝颈圈与十字架项链；姿态、表情变化、视线与运动沿用 <Video 1> 对应时刻的源片女性。
+
+summary:
+The target video is an edited version of <Video 1>. 成片将源视频 <Video 1> 中的深发女性替换为 <Subject 1>（银发女仆装），主体表演与镜头变化沿用 <Video 1> 对应时刻。
+
+retention_analysis:
+<Video 1> (源视频，动作与剪辑结构): partially_preserved - 场景、灯光、机位与剪辑结构保留，源片女性主体的外观特征被替换。
+<Subject 1> ([Shot 1]): fully_preserved - 银白色长直发、白色蕾丝比基尼、蓝色蝴蝶结装饰及颈圈配饰完整保留。
+
+detailed_description:
+[Shot 1] 画面呈现 <Subject 1> 坐在室内米色沙发上，背景为明亮的黄色墙面。角色的脸部身份、发型、服装与配饰依照主体定义；姿态、表情、视线、位置、遮挡、出入画与运动沿用 <Video 1> 对应时刻。头发与衣物随动作自然变化。场景、灯光、构图、机位与剪辑结构沿用 <Video 1> 对应时刻。
+
+overall_soundscape:
+沿用 <Video 1> 的原有音轨。
+
+non_diegetic_music:
+沿用 <Video 1> 的原有配乐。

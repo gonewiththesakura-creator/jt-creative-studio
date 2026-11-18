@@ -4985,6 +4985,210 @@
      "group": "参考素材截取"
     }
    }
+  },
+  {
+   "id": "h3_pose_replace",
+   "name": "MiniMax H3 · 人物替换（姿态锁 Turbo）",
+   "kind": "video",
+   "backend": "runninghub",
+   "section": "MiniMax H3",
+   "desc": "保留源视频场景，只把人换成人物图里的人。Turbo 4 步 + 姿态锁（DWPose 骨架约束动作）+ 原音轨。提示词必须是六段式（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music），用 <Video 1>、<Subject 1>、<Picture 1> 指代素材；一句话提示词不会换人。模式：split 每 5 秒一段在同一工作流内拼接（约省 30% 积分，接缝取景可能轻微跳变）；single 整段一次生成。实测 10 秒 640×1152：split 约 65 积分、single 约 94 积分。",
+   "rh_workflow_id": "1904136902449209346",
+   "h3_pose_task": "replace",
+   "rh_media": {
+    "source_video": {
+     "node": "10",
+     "field": "video",
+     "type": "video",
+     "label": "源视频（动作来源）",
+     "required": true,
+     "group": "素材"
+    },
+    "person_image": {
+     "node": "7",
+     "field": "image",
+     "type": "image",
+     "label": "人物图",
+     "required": true,
+     "group": "素材"
+    }
+   },
+   "rh_params": {
+    "prompt": {
+     "label": "提示词（六段式）",
+     "type": "text",
+     "group": "基本设置",
+     "required": true,
+     "max_length": 20000,
+     "description": "六段式：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music。 默认是通用模板，按素材改写人物/服装/场景描述效果更好；样例见 docs/h3-pose/prompts/。",
+     "default": "subject_definitions:\n<Video 1> 是源视频。成片把 <Video 1> 中的主要人物替换为 <Subject 1>，场景、灯光、色调、背景与镜头全部严格沿用 <Video 1>；主体数量、动作、机位、节奏以 <Video 1> 为准。\n<Subject 1> 是 <Picture 1> 中的人物，用于替换 <Video 1> 中的人物：五官、发型、妆容、服装与配饰以 <Picture 1> 为准；姿态、表情变化、视线与动作沿用 <Video 1> 对应时刻。\n\nsummary:\n成片是 <Subject 1> 在 <Video 1> 的原场景中完成与 <Video 1> 完全一致的动作，音轨沿用 <Video 1>。\n\nretention_analysis:\n<Video 1>（场景与动作）：保留场景、背景、光线、机位、构图、动作、节奏与音轨。<Picture 1>（身份与服装）：保留脸部特征、发型、服装、配饰；不使用 <Picture 1> 的背景。<Video 1> 原人物的外貌与服装不保留。\n\ndetailed_description:\n画面从第一帧到最后一帧都是 <Subject 1> 在 <Video 1> 的场景中，逐帧复现 <Video 1> 人物的身体动作、手臂与手部位置、头部转向与表情变化；服装随动作自然摆动，光影与原片一致，人物身形比例自然，没有多余人物。\n\noverall_soundscape:\n沿用 <Video 1> 的原始音轨与环境声。\n\nnon_diegetic_music:\n沿用 <Video 1> 中已有的音乐，不另加配乐。"
+    },
+    "mode": {
+     "label": "生成模式",
+     "type": "select",
+     "default": "split",
+     "group": "基本设置",
+     "options": [
+      {
+       "value": "split",
+       "name": "分段（每 5 秒一段，省积分）"
+      },
+      {
+       "value": "single",
+       "name": "整段一次生成（动作更稳）"
+      }
+     ]
+    },
+    "duration": {
+     "label": "源视频时长（秒）",
+     "type": "float",
+     "default": 5,
+     "min": 1,
+     "max": 30,
+     "step": 0.1,
+     "group": "基本设置",
+     "description": "按源视频实际时长填写，决定生成帧数与分段数。"
+    },
+    "width": {
+     "label": "宽",
+     "type": "int",
+     "default": 640,
+     "min": 256,
+     "max": 1280,
+     "group": "高级设置"
+    },
+    "height": {
+     "label": "高",
+     "type": "int",
+     "default": 1152,
+     "min": 256,
+     "max": 1280,
+     "group": "高级设置"
+    },
+    "seed": {
+     "label": "随机种子（-1 为随机）",
+     "type": "int",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "group": "高级设置"
+    },
+    "control_strength": {
+     "label": "姿态锁强度",
+     "type": "float",
+     "default": 0.8,
+     "min": 0,
+     "max": 1.5,
+     "step": 0.05,
+     "group": "高级设置"
+    }
+   }
+  },
+  {
+   "id": "h3_pose_transfer",
+   "name": "MiniMax H3 · 动作迁移（姿态锁 Turbo）",
+   "kind": "video",
+   "backend": "runninghub",
+   "section": "MiniMax H3",
+   "desc": "人物图里的人在新场景里复现源视频动作；可选背景图作为参考图 2（<Picture 2>）。Turbo 4 步 + 姿态锁（DWPose 骨架约束动作）+ 原音轨。提示词必须是六段式（subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music），用 <Video 1>、<Subject 1>、<Picture 1> 指代素材；一句话提示词不会换人。模式：split 每 5 秒一段在同一工作流内拼接（约省 30% 积分，接缝取景可能轻微跳变）；single 整段一次生成。实测 10 秒 640×1152：split 约 65 积分、single 约 94 积分。",
+   "rh_workflow_id": "1904136902449209346",
+   "h3_pose_task": "transfer",
+   "rh_media": {
+    "source_video": {
+     "node": "10",
+     "field": "video",
+     "type": "video",
+     "label": "源视频（动作来源）",
+     "required": true,
+     "group": "素材"
+    },
+    "person_image": {
+     "node": "7",
+     "field": "image",
+     "type": "image",
+     "label": "人物图",
+     "required": true,
+     "group": "素材"
+    },
+    "background_image": {
+     "node": "70",
+     "field": "image",
+     "type": "image",
+     "label": "背景图（可选，<Picture 2>）",
+     "required": false,
+     "group": "素材"
+    }
+   },
+   "rh_params": {
+    "prompt": {
+     "label": "提示词（六段式）",
+     "type": "text",
+     "group": "基本设置",
+     "required": true,
+     "max_length": 20000,
+     "description": "六段式：subject_definitions / summary / retention_analysis / detailed_description / overall_soundscape / non_diegetic_music。 默认是通用模板，按素材改写人物/服装/场景描述效果更好；样例见 docs/h3-pose/prompts/。",
+     "default": "subject_definitions:\n<Video 1> 是动作参考视频。成片只借用 <Video 1> 的人物动作、节奏与音轨，不使用其场景与人物外观。\n<Subject 1> 是 <Picture 1> 中的人物：五官、发型、妆容、服装与配饰以 <Picture 1> 为准。\n（如上传了背景图）<Scene 1> 是 <Picture 2> 的场景。\n\nsummary:\n成片是 <Subject 1> 在 <Scene 1>（未上传背景图时为 <Picture 1> 的场景）中完成 <Video 1> 的动作，动作与节奏和 <Video 1> 完全一致，音轨沿用 <Video 1>。\n\nretention_analysis:\n<Video 1>（动作与音轨）：保留身体动作、手臂与手部位置、头部转向、节奏、机位与构图、音轨；不保留其场景与人物外观。<Picture 1>（身份与服装）：保留脸部特征、发型、服装、配饰。<Picture 2>（场景）：保留背景、陈设、光线与色调。\n\ndetailed_description:\n画面从第一帧到最后一帧都是 <Subject 1> 站在场景中，逐帧复现 <Video 1> 人物的动作与表情变化；服装随动作自然摆动，人物与场景光影统一、透视一致，身形比例自然，没有多余人物。\n\noverall_soundscape:\n沿用 <Video 1> 的原始音轨。\n\nnon_diegetic_music:\n沿用 <Video 1> 中已有的音乐，不另加配乐。"
+    },
+    "mode": {
+     "label": "生成模式",
+     "type": "select",
+     "default": "split",
+     "group": "基本设置",
+     "options": [
+      {
+       "value": "split",
+       "name": "分段（每 5 秒一段，省积分）"
+      },
+      {
+       "value": "single",
+       "name": "整段一次生成（动作更稳）"
+      }
+     ]
+    },
+    "duration": {
+     "label": "源视频时长（秒）",
+     "type": "float",
+     "default": 5,
+     "min": 1,
+     "max": 30,
+     "step": 0.1,
+     "group": "基本设置",
+     "description": "按源视频实际时长填写，决定生成帧数与分段数。"
+    },
+    "width": {
+     "label": "宽",
+     "type": "int",
+     "default": 640,
+     "min": 256,
+     "max": 1280,
+     "group": "高级设置"
+    },
+    "height": {
+     "label": "高",
+     "type": "int",
+     "default": 1152,
+     "min": 256,
+     "max": 1280,
+     "group": "高级设置"
+    },
+    "seed": {
+     "label": "随机种子（-1 为随机）",
+     "type": "int",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "group": "高级设置"
+    },
+    "control_strength": {
+     "label": "姿态锁强度",
+     "type": "float",
+     "default": 0.8,
+     "min": 0,
+     "max": 1.5,
+     "step": 0.05,
+     "group": "高级设置"
+    }
+   }
   }
  ],
  "default_prompt_reset": true

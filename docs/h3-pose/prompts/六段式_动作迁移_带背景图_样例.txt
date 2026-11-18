@@ -1,0 +1,21 @@
+subject_definitions:
+<Video 1> 是动作参考视频：一位女性在原地跳舞，双手与手臂随节奏摆动。成片只借用 <Video 1> 的人物动作、节奏与音轨，不使用其场景与人物外观。
+<Subject 1> 是 <Picture 1> 中的女性主体：年轻中国女性，面带微笑，发髻上佩戴金色凤冠与垂坠流苏，身穿红金刺绣的镂空薄纱旗袍式婚礼长裙，红色薄纱长袖与披帛，金色高跟鞋。
+<Scene 1> 是 <Picture 2> 的场景：暖红色的厅堂，两侧深红立柱，中间一扇带木格的窗，地面为木质地板。
+
+summary:
+成片是 <Subject 1> 站在 <Scene 1> 的暖红厅堂中完成 <Video 1> 的舞蹈动作，动作与节奏与 <Video 1> 完全一致，音轨沿用 <Video 1>；背景只使用 <Picture 2>，不使用 <Picture 1> 的背景，也不使用 <Video 1> 的房间。
+
+retention_analysis:
+<Video 1> (动作与音轨): fully_preserved - 肢体动作轨迹、节奏、表情变化逐帧保留；原场景与外观不保留。
+<Subject 1> ([Shot 1]): fully_preserved - 面容、凤冠、红金刺绣婚服、红色薄纱与金色高跟鞋完整保留。
+<Scene 1> ([Shot 1]): fully_preserved - 暖红厅堂、立柱、木窗与木地板作为固定背景完整保留。
+
+detailed_description:
+[Shot 1] 固定机位竖屏中景，<Subject 1> 位于画面中央偏下，全身入镜（含脚部），背后是 <Scene 1> 的暖红厅堂；她在原地跳舞，双臂随节奏摆动，表情与视线沿用 <Video 1> 对应时刻。
+
+overall_soundscape:
+沿用 <Video 1> 的原始音轨。
+
+non_diegetic_music:
+none

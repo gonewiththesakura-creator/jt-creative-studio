@@ -18,7 +18,7 @@ WFS = {
 for key, wfid in WFS.items():
     body = json.dumps({"apiKey": RH_KEY, "workflowId": wfid}).encode()
     req = urllib.request.Request(
-        "https://www.runninghub.cn/api/openapi/getJsonApiFormat",
+        "https://www.runninghub.ai/api/openapi/getJsonApiFormat",
         data=body,
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {RH_KEY}"},
     )

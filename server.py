@@ -45,7 +45,8 @@ UPLOAD_USAGE_FILE = DATA_DIR / "upload_usage.json"
 
 # RunningHub API 适配
 RH_BASE = "https://www.runninghub.ai/openapi/v2"
-RH_KEY = os.environ.get("RUNNINGHUB_API_KEY", "")
+import h3_pose_workflow
+RH_KEY = h3_pose_workflow.load_rh_key()  # RUNNINGHUB_API_KEY_FILE first, else RUNNINGHUB_API_KEY
 
 # DreamAPI Images adapter. The browser never sees this key or controls the
 # upstream URL; only an allowlisted image model, quality and fit mode can be
@@ -1805,7 +1806,7 @@ def rh_failed_task_detail(task_id):
     """Read a failed task's actionable node reason without resubmitting it."""
     body = json.dumps({"apiKey": RH_KEY, "taskId": task_id}).encode()
     req = urllib.request.Request(
-        "https://www.runninghub.cn/task/openapi/outputs", data=body,
+        "https://www.runninghub.ai/task/openapi/outputs", data=body,
         headers={"Content-Type": "application/json"}, method="POST")
     try:
         result = _provider_json_request(req, timeout=RH_TIMEOUT_QUERY)
@@ -1885,7 +1886,7 @@ def rh_output_details(task_id):
     """Read legacy output metadata used as a billing fallback; never submits."""
     body = json.dumps({"apiKey": RH_KEY, "taskId": task_id}).encode()
     req = urllib.request.Request(
-        "https://www.runninghub.cn/task/openapi/outputs", data=body,
+        "https://www.runninghub.ai/task/openapi/outputs", data=body,
         headers={"Content-Type": "application/json"}, method="POST")
     try:
         result = _provider_json_request(req, timeout=RH_TIMEOUT_QUERY)
@@ -3525,6 +3526,65 @@ def rh_build_h3_optimized_graph(job, w):
     return {key:row for key,row in graph.items() if key in keep}
 
 
+def rh_build_h3_pose_graph(job, w):
+    """Pose-locked H3 replace/transfer graph built server-side from the trusted schema."""
+    media, params = normalize_rh_workflow_inputs(w, job.get('provider_media') or {}, job.get('params') or {})
+    seed = params.get('seed', -1)
+    if seed < 0:
+        identity = str(job.get('id') or job.get('client_request_id') or 'offline-preview')
+        digest = hmac.new(SESSION_SECRET, ('h3-pose-seed:'+identity).encode(), hashlib.sha256).digest()
+        seed = int.from_bytes(digest[:8], 'big') % (2**53)
+    return h3_pose_workflow.build_graph(
+        w['h3_pose_task'], params['mode'], media['source_video'], media['person_image'],
+        params['prompt'], round(params['duration'] * h3_pose_workflow.FPS),
+        background=media.get('background_image'), width=params['width'], height=params['height'],
+        seed=seed, control_strength=params['control_strength'],
+        filename_prefix='JT_H3_Pose_' + w['h3_pose_task'])
+
+
+def rh_submit_h3_pose(job, w):
+    """Submit the server-built pose graph once; an ambiguous response is polled, never resent."""
+    graph = rh_build_h3_pose_graph(job, w)
+    body = {'apiKey': RH_KEY, 'workflowId': w['rh_workflow_id'],
+            'workflow': json.dumps(graph, ensure_ascii=False), 'nodeInfoList': [],
+            'addMetadata': False, 'usePersonalQueue': False, 'instanceType': 'default'}
+    req = urllib.request.Request('https://www.runninghub.ai/task/openapi/create',
+        data=json.dumps(body).encode(), headers={'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + RH_KEY}, method='POST')
+    try:
+        result = _provider_json_request(req, timeout=RH_TIMEOUT_SUBMIT)
+    except Exception as error:
+        raise RuntimeError('RH submit outcome unknown after transport failure; not retried to avoid duplicate charge') from error
+    task_id = (result.get('data') or {}).get('taskId') if isinstance(result.get('data'), dict) else None
+    if result.get('code') == 0 and task_id:
+        return str(task_id)
+    if task_id:
+        persist_provider_task(job, str(task_id))
+        raise ProviderStateUncertain('RH submission returned a task id with an unconfirmed state')
+    if result.get('code') not in (None, 0):
+        raise ProviderTaskFailed('RH submission rejected: code=' + str(result.get('code')))
+    raise ProviderStateUncertain('RH submission returned no task id')
+
+
+def rh_run_h3_pose(job, w):
+    """H3 pose replace/transfer: submit server graph -> poll -> result URLs (+ billing via rh_query)."""
+    job["submit_started"] = time.time()
+    job["provider_status"] = "SUBMITTING"
+    task_id = rh_submit_h3_pose(job, w)
+    persist_provider_task(job, task_id)
+    job["progress_pct"] = 5
+    results = _rh_wait_task(job, task_id, time.time() + 2400, 12, 88)
+    job["provider_finished"] = time.time()
+    job["provider_status"] = "DONE"
+    job["progress_pct"] = 100
+    images = _rh_results_to_images(results, task_id, result_labels=w.get("rh_result_labels"))
+    if not images:
+        raise RuntimeError("RH SUCCESS but no downloadable result URL was returned")
+    job["images"] = images
+    job["download_finished"] = time.time()
+    return images
+
+
 def rh_submit_h3_multi(job, w):
     builders = {'h3_remix_full':rh_build_h3_remix_graph, 'h3_reference_optimized':rh_build_h3_optimized_graph}
     graph = builders.get(w.get('id'), rh_build_h3_graph)(job, w)
@@ -4092,6 +4152,8 @@ def run_job(job):
         if generation_backend == "cloud":
             if w.get("kind") == "ai_app":
                 rh_run_ai_app(job, w)
+            elif w.get("kind") == "video" and w.get("h3_pose_task"):
+                rh_run_h3_pose(job, w)
             elif w.get("kind") == "video":
                 rh_run_video(job, w)
             elif w.get("kind") == "rh_workflow":

@@ -1,0 +1,19 @@
+subject_definitions:
+<Video 1> 是本次输入的源视频，画面为竖屏室内场景：一位黑色长直发带空气刘海的年轻女性，身穿白色无袖高领紧身连体短裤，站在狭窄的米灰色房间里，背景是木饰面门和墙面，她在原地跳舞，双手与手臂随节奏摆动。成片将把源片中的这位女性替换为 <Subject 1>，场景、灯光、色调、背景与镜头全部严格沿用 <Video 1>。主体数量、动作、机位、节奏以 <Video 1> 为准。
+<Subject 1> 是 <Picture 1> 中的女性主体，用于替换 <Video 1> 中的女性：年轻中国女性，面带微笑，发髻上佩戴金色凤冠与垂坠流苏，身穿红金刺绣的镂空薄纱旗袍式婚礼长裙，金色刺绣凤纹，两侧垂有红色薄纱长袖与披帛，脚穿金色高跟鞋；姿态、表情变化、视线与舞蹈动作沿用 <Video 1> 对应时刻的源片女性。
+
+summary:
+The target video is an edited version of <Video 1>. 成片将源视频 <Video 1> 中的女性替换为 <Subject 1>（红金凤冠婚服），舞蹈动作与镜头沿用 <Video 1> 对应时刻。
+
+retention_analysis:
+<Video 1> (源视频，动作与场景结构): partially_preserved - 场景、灯光、机位、动作节奏与音频保留，源片女性的外观（发型、服装、面容）被替换。
+<Subject 1> ([Shot 1]): fully_preserved - 凤冠、红金刺绣婚服、红色薄纱与金色高跟鞋完整保留。
+
+detailed_description:
+[Shot 1] 画面呈现 <Subject 1> 站在狭窄的室内房间中跳舞，背景为米灰色墙面与木饰面门。角色的面容身份、发饰、服装与配饰依照主体定义；姿态、表情、视线、位置、手臂摆动与运动沿用 <Video 1> 对应时刻。薄纱与流苏随动作自然飘动。场景、灯光、构图、机位沿用 <Video 1> 对应时刻。
+
+overall_soundscape:
+沿用 <Video 1> 的原有音轨。
+
+non_diegetic_music:
+沿用 <Video 1> 的原有配乐。
