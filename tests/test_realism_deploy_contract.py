@@ -1489,8 +1489,18 @@ FEEADCA_ASSET_RENAMES = {
 }
 
 
+PRE_H3_POSE_EXTRA_PATHS = ('h3_pose_workflow.py',)
+
+
+def use_pre_h3_pose_paths(monkeypatch, module):
+    """Historical candidates predate the h3_pose_workflow.py runtime module."""
+    paths = tuple(path for path in module.RELEASE_RELATIVE_PATHS if path not in PRE_H3_POSE_EXTRA_PATHS)
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', paths)
+
+
 def use_feeadca_paths(monkeypatch, module):
-    paths = tuple(FEEADCA_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    paths = tuple(FEEADCA_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS
+                  if path not in PRE_H3_POSE_EXTRA_PATHS)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', paths)
 
 
@@ -1640,8 +1650,9 @@ def test_studio_bugfix_exception_limits_followup_changes_to_review_paths(monkeyp
 IMAGE_RETRY_HEAD = 'ca39edc4d1c741762ae97a5379363036f9b1f084'
 
 
-def test_studio_image_retry_exception_accepts_the_exact_reviewed_payload():
+def test_studio_image_retry_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     assert module.REVIEWED_STUDIO_IMAGE_RETRY_COMMIT == IMAGE_RETRY_HEAD
     assert module.REVIEWED_STUDIO_IMAGE_RETRY_RUNTIME_SHA256 == (
         '9e121b6714935d35dc99d29939a1c6aec2c728be0fb03434274bb989023dd679')
@@ -1662,6 +1673,7 @@ def test_studio_image_retry_exception_accepts_the_exact_reviewed_payload():
 ])
 def test_studio_image_retry_exception_rejects_old_or_noncanonical_commits(monkeypatch, current):
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     monkeypatch.setattr(module, 'git_runtime_payload_sha256',
                         lambda *a, **k: pytest.fail('an unreviewed ancestor must not reach payload acceptance'))
     assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
@@ -1670,6 +1682,7 @@ def test_studio_image_retry_exception_rejects_old_or_noncanonical_commits(monkey
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_studio_image_retry_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -1686,6 +1699,7 @@ def test_studio_image_retry_exception_rejects_payload_drift(monkeypatch, changed
 def test_studio_image_retry_exception_rejects_invalid_frontend_inventory(monkeypatch, inventory_change):
     from types import SimpleNamespace
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     original = module.subprocess.check_output
     manifest_command = ['git', 'show', IMAGE_RETRY_HEAD + ':static/app-manifest.json']
 
@@ -1713,6 +1727,7 @@ def test_studio_image_retry_exception_rejects_invalid_frontend_inventory(monkeyp
 @pytest.mark.parametrize('path_change', ['added', 'removed', 'duplicate'])
 def test_studio_image_retry_exception_rejects_deployment_path_set_drift(monkeypatch, path_change):
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     paths = module.RELEASE_RELATIVE_PATHS
     if path_change == 'removed':
         paths = tuple(path for path in paths if path != 'membership_http.py')
@@ -1728,6 +1743,7 @@ def test_studio_image_retry_exception_rejects_deployment_path_set_drift(monkeypa
 def test_studio_image_retry_exception_covers_deployed_modules_outside_native_payload(monkeypatch, returncode):
     from types import SimpleNamespace
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     non_native_module = 'membership_http.py'
     assert non_native_module in module.RELEASE_RELATIVE_PATHS
     assert non_native_module not in module.NATIVE_RUNTIME_PAYLOAD_FILES
@@ -1763,6 +1779,7 @@ def test_studio_image_retry_exception_covers_deployed_modules_outside_native_pay
 def test_studio_image_retry_exception_limits_followup_changes_to_review_paths(monkeypatch, changed_paths, accepted):
     from types import SimpleNamespace
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     expected = ['git', 'diff', '--name-only', '-z', '--no-renames',
                 IMAGE_RETRY_HEAD, IMAGE_RETRY_HEAD, '--']
     original = module.subprocess.check_output
@@ -1784,5 +1801,51 @@ def test_studio_image_retry_exception_limits_followup_changes_to_review_paths(mo
 
 def test_studio_image_retry_and_bugfix_exceptions_do_not_accept_each_other(monkeypatch):
     module = load_module()
+    use_pre_h3_pose_paths(monkeypatch, module)
     assert not module.reviewed_studio_bugfix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, IMAGE_RETRY_HEAD)
     assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STUDIO_BUGFIX_HEAD)
+
+
+RH_H3_POSE_HEAD = 'ea1f88a3f697f88501154de68bc32e10ec5db729'
+
+
+def test_rh_h3_pose_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_RH_H3_POSE_COMMIT == RH_H3_POSE_HEAD
+    assert module.REVIEWED_RH_H3_POSE_RUNTIME_SHA256 == (
+        'cbd77b42e33b1412ef5089a3e7f4f8d37ae19e05481d854ebfef78b352812a75')
+    # Frontend bytes are unchanged from the live ca39edc payload.
+    assert module.REVIEWED_RH_H3_POSE_FRONTEND_SHA256 == module.REVIEWED_STUDIO_IMAGE_RETRY_FRONTEND_SHA256
+    assert 'h3_pose_workflow.py' in module.RELEASE_RELATIVE_PATHS
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_RH_H3_POSE_RELEASE_PATHS_SHA256 == (
+        '252dc8cdf65fbb466579e2cf4a7255b268ae95c82cabc4936a8193736ff1bf7b')
+    assert module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)
+    assert not module.reviewed_rh_h3_pose_patch('unreviewed-canary', RH_H3_POSE_HEAD)
+
+
+@pytest.mark.parametrize('current', [IMAGE_RETRY_HEAD, STUDIO_BUGFIX_HEAD,
+                                     'a9baed33262000089a7bd04a5431c35efb5b1b73',  # live before this release
+                                     '100c8bb', 'HEAD', 'A' * 40, None])
+def test_rh_h3_pose_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+def test_rh_h3_pose_and_image_retry_exceptions_do_not_accept_each_other():
+    module = load_module()
+    assert not module.reviewed_studio_image_retry_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_rh_h3_pose_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)

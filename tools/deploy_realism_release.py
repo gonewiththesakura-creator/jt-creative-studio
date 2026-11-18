@@ -125,7 +125,8 @@ MIN_SCRIPT_CONTRACTS = 55
 MIN_PYTEST_FILES = 99
 # 2026-11-11 (Studio v2): three pytest files added, none removed: test_admin_code_login_real_server,
 # test_membership_concurrency_release, test_studio_walkthrough_real_server.
-RELEASE_TEST_INVENTORY_SHA256 = "e45f71ef063c0e98552dbd2d06c7f1738130506884b7afcee1fbe483ea3d92e0"
+# 2026-11-18 (RH new API + H3 pose): +tests/test_h3_pose_workflow.py, none removed.
+RELEASE_TEST_INVENTORY_SHA256 = "97bd9a927fec549327e489db914b6147c0d92ed06ddf6cdcd0a2b0016edc33a2"
 DREAMAPI_CONTRACT_SHA256 = "d2e692e229a0525590fbbc5ffc4f466faebe70675278d263a44bfd0dffc6f0fa"
 HISTORICAL_DREAMAPI_CONTRACT_SHA256 = "665d283bd420f76f031d9530f1d757f022d6cc16a5c9e9bc315e4966da797959"
 # 2026-10-22: owner-authorized single canary for the accretion release (job a190e498799f, commit ec0c01c).
@@ -2640,6 +2641,64 @@ def reviewed_studio_image_retry_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_RH_H3_POSE_COMMIT = "ea1f88a3f697f88501154de68bc32e10ec5db729"
+REVIEWED_RH_H3_POSE_RUNTIME_SHA256 = "cbd77b42e33b1412ef5089a3e7f4f8d37ae19e05481d854ebfef78b352812a75"
+REVIEWED_RH_H3_POSE_FRONTEND_SHA256 = "988d4b12bf45867dab7a6d8d8d22e38aa5c1c7a93db1e8e61ef4842de107a48a"
+REVIEWED_RH_H3_POSE_RELEASE_PATHS_SHA256 = "252dc8cdf65fbb466579e2cf4a7255b268ae95c82cabc4936a8193736ff1bf7b"
+
+
+def reviewed_rh_h3_pose_patch(tested_commit, current_head):
+    """Accept only the reviewed ea1f88a payload (owner: "行吧，发布，把密钥换成新的", 2026-11-18).
+
+    ea1f88a (on top of the live a9baed3) adds two server-built RunningHub video
+    workflows, h3_pose_replace / h3_pose_transfer (new module h3_pose_workflow.py,
+    config.json entries, server.py rh_build_h3_pose_graph/rh_submit_h3_pose/
+    rh_run_h3_pose dispatched only for kind=video with h3_pose_task), reads the
+    RunningHub key from RUNNINGHUB_API_KEY_FILE before RUNNINGHUB_API_KEY, and
+    moves the legacy outputs lookup from runninghub.cn to runninghub.ai. The
+    pinned H3 submit functions and the DreamAPI path are unchanged; frontend
+    bytes equal the live ca39edc payload. Paid RunningHub runs of both new
+    workflows and one AI app were made before registration (docs/h3-pose); this
+    is an exact offline-review exception, not a new DreamAPI canary result.
+
+    Same structure as reviewed_studio_image_retry_patch: pin the complete deployed
+    path set (now 222, adding h3_pose_workflow.py) plus runtime/frontend
+    fingerprints, require every deployed byte to equal ea1f88a, and allow only
+    review, test and documentation follow-ups.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_RH_H3_POSE_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_RH_H3_POSE_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_RH_H3_POSE_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_RH_H3_POSE_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_RH_H3_POSE_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_RH_H3_POSE_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2671,7 +2730,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_av1_video_redo_patch(commit, current_head)
                                 or reviewed_studio_v2_patch(commit, current_head)
                                 or reviewed_studio_bugfix_patch(commit, current_head)
-                                or reviewed_studio_image_retry_patch(commit, current_head))
+                                or reviewed_studio_image_retry_patch(commit, current_head)
+                                or reviewed_rh_h3_pose_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2699,6 +2759,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_studio_v2_patch(commit, current_head)
                           or reviewed_studio_bugfix_patch(commit, current_head)
                           or reviewed_studio_image_retry_patch(commit, current_head)
+                          or reviewed_rh_h3_pose_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
