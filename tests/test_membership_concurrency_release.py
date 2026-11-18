@@ -98,6 +98,9 @@ def test_unconfirmed_error_no_longer_blocks_next_submission(env, ended):
     {"status": "cancelled", "submit_started": 1.0, "rh_task_id": "rh-1", "cancel_requested": True},
 ])
 def test_live_or_unresolved_provider_work_keeps_its_slot(env, still_live):
+    if "api_pending_until" in still_live:
+        # Parametrize values are built at collection; the full release gate can take >10 minutes.
+        still_live = {**still_live, "api_pending_until": time.time() + 600}
     first = image_job("bbbbbbbbbbb1")
     assert submit(env, first) is None
     first.update(still_live)

@@ -49,16 +49,24 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          # by test_generic_rh_workflow_runtime; owner-only sanitized API amounts by
                          # test_membership_http; all three page labels by test_video_catalog_sections_and_results.
                          'normalize_rh_amount','normalize_rh_coins','normalize_rh_billing','public_rh_billing',
-                         'rh_query','backfill_rh_coins','backfill_completed_rh_coins'}
+                         'rh_query','backfill_rh_coins','backfill_completed_rh_coins',
+                         # 2026-11-18: H3 pose replace/transfer graph, submit and run (tests/test_h3_pose_workflow,
+                         # test_watchdog_and_video_bounds, paid runs in docs/h3-pose); outputs lookup moved to .ai.
+                         'rh_build_h3_pose_graph','rh_submit_h3_pose','rh_run_h3_pose',
+                         'rh_failed_task_detail','rh_output_details'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
-                        '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES'}
+                        '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES',
+                        # 2026-11-18: key from RUNNINGHUB_API_KEY_FILE then RUNNINGHUB_API_KEY (test_h3_pose_workflow).
+                        'RH_KEY'}
         tree.body=[n for n in tree.body if not (
             isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in queue_functions) and not (
             isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in
                 excluded_names for t in n.targets)) and not (
             # 2026-11-12: wiring of the showcase administrator callback (tested through HTTP).
-            isinstance(n,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr=='showcase_callback' for t in n.targets))]
+            isinstance(n,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr=='showcase_callback' for t in n.targets)) and not (
+            # 2026-11-18: graph builder module for the H3 pose workflows.
+            isinstance(n,ast.Import) and [a.name for a in n.names]==['h3_pose_workflow'])]
         for node in tree.body:
             if isinstance(node,ast.ClassDef) and node.name=='Handler':
                 node.body=[item for item in node.body if not isinstance(item,ast.FunctionDef) or item.name not in ('do_GET','_send_static','do_POST','_running_job_id')]
@@ -69,7 +77,10 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
     added=[w for w in candidate['workflows'] if w['id']=='qwen21_wardrobe']
     assert len(added)==1
     assert len([w for w in candidate['workflows'] if w['id']=='h3_remix_full'])==1
-    candidate['workflows']=[w for w in candidate['workflows'] if w['id'] not in ('qwen21_wardrobe','h3_remix_full','h3_reference_optimized')]
+    # 2026-11-18: two added H3 pose workflows (owner: 发布); existing entries stay byte-for-byte.
+    assert len([w for w in candidate['workflows'] if w['id'] in ('h3_pose_replace','h3_pose_transfer')])==2
+    candidate['workflows']=[w for w in candidate['workflows'] if w['id'] not in ('qwen21_wardrobe','h3_remix_full','h3_reference_optimized',
+                                                                                    'h3_pose_replace','h3_pose_transfer')]
     # 2026-10-20 owner decision: h3_edit_n duration capped at 25 s, the only reviewed change to an existing workflow.
     duration=next(w for w in previous['workflows'] if w['id']=='h3_edit_n')['rh_params']['duration']
     assert 'max' not in duration
