@@ -24,6 +24,10 @@ def test_graph_matches_measured_reference_graph():
     g = h3.build_graph("replace", "split", ref["10"]["inputs"]["video"], ref["7"]["inputs"]["image"],
                        ref["104"]["inputs"]["prompt"], ref["10"]["inputs"]["frame_load_cap"],
                        seed=ref["9"]["inputs"]["noise_seed"], filename_prefix=ref["91"]["inputs"]["filename_prefix"])
+    # Since 2026-11-18 the reference video is the scaled frames (cheaper); everything else is unchanged.
+    for seg in ("104", "204"):
+        assert g[seg]["inputs"].pop("ref_videos.ref_video_0") == [str(int(seg) - 3), 0]
+        assert ref[seg]["inputs"].pop("ref_videos.ref_video_0") == [str(int(seg) - 4), 0]
     assert g == ref
 
 

@@ -74,11 +74,17 @@ def plan_segments(total_frames, mode, segment_frames=SEGMENT_FRAMES):
 
 def build_graph(task, mode, video, person, prompts, total_frames, background=None,
                 width=640, height=1152, seed=42, steps=4, control_strength=0.8,
-                filename_prefix=None):
+                filename_prefix=None, ref_video="raw", ref_blur=21):
     """Return the API-format graph. ``video``/``person``/``background`` are RunningHub fileNames.
 
     ``prompts`` is one six-section prompt or one per split segment.
+    ``ref_video`` picks what the model sees as <Video 1>: "raw" = source frames scaled to the output
+    size (default). Experimental, both failed on 2026-11-18: "blur" (still leaks the source's white
+    shorts and long hair) and "pose" (the skeleton lines get painted into the result). Audio is always
+    the source track.
     """
+    if ref_video not in ("raw", "blur", "pose"):
+        raise ValueError("ref_video must be raw, blur or pose")
     if task not in ("replace", "transfer"):
         raise ValueError("task must be replace or transfer")
     if isinstance(prompts, str):
@@ -125,10 +131,17 @@ def build_graph(task, mode, video, person, prompts, total_frames, background=Non
                    "bbox_detector": "yolox_l.onnx", "pose_estimator": "dw-ll_ucoco_384.onnx"}}
         g[n(3)] = {"class_type": "MiniMaxH3FunControlNetApply", "inputs": {"model": ["6", 0], "model_patch": ["30", 0],
                    "vae": ["3", 0], "strength": float(control_strength), "control_video": [n(2), 0]}}
+        ref_src = [n(1), 0]  # scaled to width x height: full 720x1280 source cost ~40-50 vs ~28-30 points per 5 s
+        if ref_video == "blur":
+            g[n(12)] = {"class_type": "ImageBlur", "inputs": {"image": [n(1), 0], "blur_radius": int(ref_blur),
+                        "sigma": min(10.0, max(1.0, ref_blur / 2.0))}}
+            ref_src = [n(12), 0]
+        elif ref_video == "pose":
+            ref_src = [n(2), 0]
         ref = {"clip": ["2", 0], "vae": ["3", 0], "audio_vae": ["4", 0],
                "prompt": prompts[i if len(prompts) > 1 else 0], "width": int(width), "height": int(height),
                "length": length, "ref_image_size": "match", "ref_images.ref_image_0": ["7", 0],
-               "ref_videos.ref_video_0": [n(0), 0], "ref_video_audios.ref_video_audio_0": [n(0), 2]}
+               "ref_videos.ref_video_0": ref_src, "ref_video_audios.ref_video_audio_0": [n(0), 2]}
         if background:
             ref["ref_images.ref_image_1"] = ["70", 0]
         g[n(4)] = {"class_type": "MiniMaxH3ReferenceToVideo", "inputs": ref}
