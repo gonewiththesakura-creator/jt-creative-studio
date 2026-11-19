@@ -1491,6 +1491,23 @@ FEEADCA_ASSET_RENAMES = {
 
 PRE_H3_POSE_EXTRA_PATHS = ('h3_pose_workflow.py',)
 
+PRE_STOCKING_EXTRA_PATHS = (
+    'stocking_workflow.py',
+    'static/previews/realism-anime-stocking.webp',
+    'static/previews/realism-anime-stocking.thumb.webp',
+    'static/assets/preview.569258e1d3b5.webp',
+    'static/assets/preview.7c3b763747f5.webp',
+)
+
+# 3cc1527 rebuilt index/realism bundles for V6 stocking material chips (new name: earlier name).
+STOCKING_RENDER_ASSET_RENAMES = {
+    'static/assets/index.244d97157e7f.js': 'static/assets/index.273f448fbe5e.js',
+    'static/assets/index.a695c3ecd59b.css': 'static/assets/index.c48d12461927.css',
+    'static/assets/index.e9057f5b222e.html': 'static/assets/index.6abf1d55badb.html',
+    'static/assets/realism.16b11962c758.js': 'static/assets/realism.be84834193c1.js',
+    'static/assets/realism.28600bd3fbe3.css': 'static/assets/realism.324a3f833215.css',
+}
+
 # 3764ebb rebuilt the video/realism bundles for built-in prompt presets (new name: earlier name).
 PROMPT_PRESETS_ASSET_RENAMES = {
     'static/assets/realism.324a3f833215.css': 'static/assets/realism.641e6d08df39.css',
@@ -1500,9 +1517,19 @@ PROMPT_PRESETS_ASSET_RENAMES = {
 }
 
 
+def pre_stocking_paths(module):
+    """Candidates before 3cc1527 shipped the V6 stocking module, previews and rebuilt bundles."""
+    return tuple(STOCKING_RENDER_ASSET_RENAMES.get(path, path)
+                 for path in module.RELEASE_RELATIVE_PATHS if path not in PRE_STOCKING_EXTRA_PATHS)
+
+
+def use_prompt_presets_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_stocking_paths(module))
+
+
 def pre_prompt_presets_paths(module):
     """Candidates before 3764ebb shipped the video/realism bundles under their earlier names."""
-    return tuple(PROMPT_PRESETS_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(PROMPT_PRESETS_ASSET_RENAMES.get(path, path) for path in pre_stocking_paths(module))
 
 
 def use_h3_pose_paths(monkeypatch, module):
@@ -1875,8 +1902,9 @@ def test_rh_h3_pose_exception_rejects_payload_drift(monkeypatch, changed_payload
 PROMPT_PRESETS_HEAD = '3764ebb2f78489b1a865ddaa17d5e53138d62785'
 
 
-def test_prompt_presets_exception_accepts_the_exact_reviewed_payload():
+def test_prompt_presets_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_prompt_presets_paths(monkeypatch, module)
     assert module.REVIEWED_PROMPT_PRESETS_COMMIT == PROMPT_PRESETS_HEAD
     assert module.REVIEWED_PROMPT_PRESETS_RUNTIME_SHA256 == (
         'bf8c9b2918277d51f690ffcc0100d94ce2da2fd3fa488ae2884a9dfe93753921')
@@ -1893,13 +1921,15 @@ def test_prompt_presets_exception_accepts_the_exact_reviewed_payload():
 @pytest.mark.parametrize('current', [RH_H3_POSE_HEAD,
                                      'edb34b76c2f54d558629e296fae4b8948c5e7f44',  # live before this release
                                      '3764ebb', 'HEAD', 'A' * 40, None])
-def test_prompt_presets_exception_rejects_other_commits(current):
+def test_prompt_presets_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_prompt_presets_paths(monkeypatch, module)
     assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
 def test_prompt_presets_and_h3_pose_exceptions_do_not_accept_each_other(monkeypatch):
     module = load_module()
+    use_prompt_presets_paths(monkeypatch, module)
     assert not module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)
     use_h3_pose_paths(monkeypatch, module)
     assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)
@@ -1908,6 +1938,7 @@ def test_prompt_presets_and_h3_pose_exceptions_do_not_accept_each_other(monkeypa
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_prompt_presets_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_prompt_presets_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -1917,3 +1948,50 @@ def test_prompt_presets_exception_rejects_payload_drift(monkeypatch, changed_pay
         return original(commit, **kwargs)
     monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
     assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)
+
+
+STOCKING_RENDER_HEAD = '3cc1527515d107199a018ed9754cf4a0ae1fc644'
+
+
+def test_stocking_render_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_STOCKING_RENDER_COMMIT == STOCKING_RENDER_HEAD
+    assert module.REVIEWED_STOCKING_RENDER_RUNTIME_SHA256 == (
+        'd27f525f6a58ade796422906b1161dc37bed04655da8352b17a810306c1469eb')
+    assert module.REVIEWED_STOCKING_RENDER_FRONTEND_SHA256 == (
+        'da36aed99fa1c10f120e52831ba41d6e24c7c7be54043ccb913d459248676700')
+    assert set(STOCKING_RENDER_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STOCKING_RENDER_RELEASE_PATHS_SHA256 == (
+        'fccd6e4ae79a906cf580cc418605afb325689cc95638535c3bce62c26a07e837')
+    assert module.reviewed_stocking_render_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_RENDER_HEAD)
+    assert not module.reviewed_stocking_render_patch('unreviewed-canary', STOCKING_RENDER_HEAD)
+
+
+@pytest.mark.parametrize('current', [PROMPT_PRESETS_HEAD,
+                                     '0145837c6ba77662476f8082eca61651c7bfefef',  # live before this release
+                                     '3cc1527', 'HEAD', 'A' * 40, None])
+def test_stocking_render_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_stocking_render_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+def test_stocking_render_and_prompt_presets_exceptions_do_not_accept_each_other(monkeypatch):
+    module = load_module()
+    assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_RENDER_HEAD)
+    use_prompt_presets_paths(monkeypatch, module)
+    assert not module.reviewed_stocking_render_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_stocking_render_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_stocking_render_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_RENDER_HEAD)

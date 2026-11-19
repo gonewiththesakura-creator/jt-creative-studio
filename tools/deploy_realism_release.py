@@ -126,7 +126,8 @@ MIN_PYTEST_FILES = 99
 # 2026-11-11 (Studio v2): three pytest files added, none removed: test_admin_code_login_real_server,
 # test_membership_concurrency_release, test_studio_walkthrough_real_server.
 # 2026-11-18 (RH new API + H3 pose): +tests/test_h3_pose_workflow.py, none removed.
-RELEASE_TEST_INVENTORY_SHA256 = "015e58c688b4b24b07e5e557a7cd61db5b8c2fb75513b81c53c1c67f452ee33b"
+# 2026-11-19 (V6 stocking): +tests/test_stocking_workflow.py, none removed.
+RELEASE_TEST_INVENTORY_SHA256 = "99e6ca3c0cbd87b88734e542027dbe2af9e83d1274d83f3e0f2b470d672f6e11"
 DREAMAPI_CONTRACT_SHA256 = "d2e692e229a0525590fbbc5ffc4f466faebe70675278d263a44bfd0dffc6f0fa"
 HISTORICAL_DREAMAPI_CONTRACT_SHA256 = "665d283bd420f76f031d9530f1d757f022d6cc16a5c9e9bc315e4966da797959"
 # 2026-10-22: owner-authorized single canary for the accretion release (job a190e498799f, commit ec0c01c).
@@ -2757,6 +2758,55 @@ def reviewed_prompt_presets_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STOCKING_RENDER_COMMIT = "3cc1527515d107199a018ed9754cf4a0ae1fc644"
+REVIEWED_STOCKING_RENDER_RUNTIME_SHA256 = "d27f525f6a58ade796422906b1161dc37bed04655da8352b17a810306c1469eb"
+REVIEWED_STOCKING_RENDER_FRONTEND_SHA256 = "da36aed99fa1c10f120e52831ba41d6e24c7c7be54043ccb913d459248676700"
+REVIEWED_STOCKING_RENDER_RELEASE_PATHS_SHA256 = "fccd6e4ae79a906cf580cc418605afb325689cc95638535c3bce62c26a07e837"
+
+
+def reviewed_stocking_render_patch(tested_commit, current_head):
+    """Accept only the reviewed 3cc1527 payload (owner: "可以，授权", 2026-11-19).
+
+    3cc1527 adds V6 anime stocking physical material rendering:
+      - stocking_workflow.py (new server-owned graph builder with 6 presets)
+      - config.json anime_stocking_render (/realism chip workflow) + previews
+      - server.py /api/generate stocking_preset + rh_run postprocess + rh_run_stocking_render
+      - rebuilt creator & realism bundles
+    DreamAPI path and existing workflows are unchanged; offline-review exception.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STOCKING_RENDER_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STOCKING_RENDER_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STOCKING_RENDER_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STOCKING_RENDER_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STOCKING_RENDER_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STOCKING_RENDER_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2790,7 +2840,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_studio_bugfix_patch(commit, current_head)
                                 or reviewed_studio_image_retry_patch(commit, current_head)
                                 or reviewed_rh_h3_pose_patch(commit, current_head)
-                                or reviewed_prompt_presets_patch(commit, current_head))
+                                or reviewed_prompt_presets_patch(commit, current_head)
+                                or reviewed_stocking_render_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2820,6 +2871,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_studio_image_retry_patch(commit, current_head)
                           or reviewed_rh_h3_pose_patch(commit, current_head)
                           or reviewed_prompt_presets_patch(commit, current_head)
+                          or reviewed_stocking_render_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
