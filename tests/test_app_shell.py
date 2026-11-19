@@ -53,7 +53,10 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          # 2026-11-18: H3 pose replace/transfer graph, submit and run (tests/test_h3_pose_workflow,
                          # test_watchdog_and_video_bounds, paid runs in docs/h3-pose); outputs lookup moved to .ai.
                          'rh_build_h3_pose_graph','rh_submit_h3_pose','rh_run_h3_pose',
-                         'rh_failed_task_detail','rh_output_details'}
+                         'rh_failed_task_detail','rh_output_details',
+                         # 2026-11-18: built-in prompt presets passed to the browser (name + prompt, at most six) by
+                         # tests/test_h3_pose_http and test_video_prompt_presets.
+                         'public_workflow','public_prompt_presets'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
                         '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES',
