@@ -53,6 +53,8 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          # 2026-11-18: H3 pose replace/transfer graph, submit and run (tests/test_h3_pose_workflow,
                          # test_watchdog_and_video_bounds, paid runs in docs/h3-pose); outputs lookup moved to .ai.
                          'rh_build_h3_pose_graph','rh_submit_h3_pose','rh_run_h3_pose',
+                         'rh_submit_h3_pose_graph','rh_prepare_h3_prompt','rh_total_h3_billing','rh_download_h3_description',
+                         'rh_backfill_h3_billing',
                          'rh_failed_task_detail','rh_output_details',
                          # 2026-11-18: built-in prompt presets passed to the browser (name + prompt, at most six) by
                          # tests/test_h3_pose_http and test_video_prompt_presets.
@@ -90,7 +92,7 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
     assert len([w for w in candidate['workflows'] if w['id'] in ('h3_pose_replace','h3_pose_transfer')])==2
     assert len([w for w in candidate['workflows'] if w['id']=='anime_stocking_render'])==1
     candidate['workflows']=[w for w in candidate['workflows'] if w['id'] not in ('qwen21_wardrobe','h3_remix_full','h3_reference_optimized',
-                                                                                    'h3_pose_replace','h3_pose_transfer','anime_stocking_render')]
+                                                                                    'h3_pose','h3_pose_replace','h3_pose_transfer','anime_stocking_render')]
     # 2026-10-20 owner decision: h3_edit_n duration capped at 25 s, the only reviewed change to an existing workflow.
     duration=next(w for w in previous['workflows'] if w['id']=='h3_edit_n')['rh_params']['duration']
     assert 'max' not in duration
@@ -136,7 +138,8 @@ def serve_page(page, legacy=False, requests=None, block_scene=False):
 @pytest.fixture(scope='module')
 def browser():
     with sync_playwright() as p:
-        browser=p.chromium.launch(headless=True,args=['--disable-webgl'])
+        browser=p.chromium.launch(headless=True,args=['--disable-webgl'],
+                                  **({} if Path(p.chromium.executable_path).exists() else {'channel':'chrome'}))
         yield browser
         browser.close()
 
@@ -148,7 +151,8 @@ def current(page):
 def test_shadow_hosts_reveal_persistent_canvas():
     """Real WebGL, offline routes: page hosts must not mask the global scene."""
     with sync_playwright() as p:
-        browser=p.chromium.launch(headless=True,args=['--use-angle=swiftshader','--enable-unsafe-swiftshader'])
+        browser=p.chromium.launch(headless=True,args=['--use-angle=swiftshader','--enable-unsafe-swiftshader'],
+                                  **({} if Path(p.chromium.executable_path).exists() else {'channel':'chrome'}))
         page=browser.new_page(viewport={'width':1440,'height':900})
         # This checks canvas visibility, not animation throughput. Pause before
         # the first frame so software WebGL cannot starve navigation/clicks.

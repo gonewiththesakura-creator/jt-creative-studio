@@ -218,6 +218,7 @@ function selectGalleryItem(index){if(!galleryItems.length)return;galleryIndex=(i
 function resultThumbnail(item){const url=safeMediaUrl(item.im.url);return resultMediaKind(item.im,url)==='image'?(safeMediaUrl(item.im.preview_url)||url):''}
 function jobConfigurationText(job){
   const params=job?.params||job?.selection_snapshot?.params||{},workflow=workflows.find(w=>w.id===job?.workflow),promptKey=['prompt','instruction','requirements','text','positive'].find(key=>params[key]),lines=['提示词：'+(job?.prompt||params[promptKey]||'未记录')];
+  if(job?.h3_prompt)lines.push('自动生成的提示词：'+job.h3_prompt);
   let recorded=false;
   for(let slot=1;slot<=3;slot++){const model=params['lora_'+slot+'_model'],strength=params['lora_'+slot+'_strength'];if(model===undefined)continue;recorded=true;lines.push('LoRA '+slot+'：'+(model==='none'?'不加载':optionLabel(model)+(strength===undefined?' · 强度未记录':' · 强度 '+strength)+(strength===0?'（已关闭）':'')))}
   if(!recorded)lines.push('LoRA：此任务未记录配置');

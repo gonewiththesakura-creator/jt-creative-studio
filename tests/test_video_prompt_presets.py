@@ -42,6 +42,8 @@ def test_builtin_presets_fill_unsaved_slots_and_come_back_after_clearing(browser
     from test_app_shell import current
     config = json.loads((Path(__file__).resolve().parents[1] / 'config.json').read_text(encoding='utf-8'))
     builtin = next(w for w in config['workflows'] if w['id'] == 'h3_pose_replace')['prompt_presets']
+    for workflow in config['workflows']:
+        if workflow['id'] == 'h3_pose_replace': workflow['hidden'] = False
     names = [p['name'] for p in builtin]
     page = browser.new_page(viewport={'width': 1440, 'height': 1000})
     requests = serve_page(page, block_scene=True)

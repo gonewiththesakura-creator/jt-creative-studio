@@ -29,9 +29,10 @@ def png(tmp_path, name, color):
     return path
 
 
-@pytest.mark.parametrize("workflow", ["h3_pose_replace", "h3_pose_transfer"])
+@pytest.mark.parametrize("keep_background", [True, False])
 @pytest.mark.parametrize("width", [390, 1440])
-def test_h3_pose_form_uploads_and_submits(browser, tmp_path, workflow, width):
+def test_h3_pose_form_uploads_and_submits(browser, tmp_path, keep_background, width):
+    workflow = "h3_pose"
     page = browser.new_page(viewport={"width": width, "height": 1000}, reduced_motion="reduce")
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -64,12 +65,19 @@ def test_h3_pose_form_uploads_and_submits(browser, tmp_path, workflow, width):
         host.locator(".wb-scheme").click()
         host.locator(f".wb-card[data-pick={workflow}]").click()
         expect(host.locator("[data-media-key=source_video]")).to_be_visible()
-        images = "0 / 2" if workflow == "h3_pose_transfer" else "0 / 1"
+        expect(host.locator('.wb-card[data-pick=h3_pose_replace]')).to_have_count(0)
+        expect(host.locator('[data-slot=background_image]')).to_be_hidden()
+        toggle = host.locator('[data-toggle-for=param_keep_background]')
+        expect(toggle).to_have_attribute('aria-pressed', 'true')
+        if not keep_background:
+            toggle.click()
+            expect(toggle).to_have_attribute('aria-pressed', 'false')
+        images = "0 / 1" if keep_background else "0 / 2"
         expect(host.locator(".compact-media-tab[data-media-type=video] .compact-count")).to_have_text("0 / 1")
         expect(host.locator(".compact-media-tab[data-media-type=image] .compact-count")).to_have_text(images)
         prompt = host.locator("#param_prompt")
         expect(prompt).to_be_visible()
-        assert "<Picture 1>" in prompt.input_value()
+        assert prompt.input_value() == ""
         expect(host.locator("#param_mode")).to_have_value("split")
 
         host.locator("[data-media-key=source_video] input[type=file]").set_input_files(str(make_clip(tmp_path)))
@@ -79,11 +87,11 @@ def test_h3_pose_form_uploads_and_submits(browser, tmp_path, workflow, width):
         expect(host.locator("[data-media-key=person_image]")).to_be_visible()
         host.locator("[data-media-key=person_image] input[type=file]").set_input_files(str(png(tmp_path, "person.png", "navy")))
         expect(host.locator("[data-media-key=person_image] .fn")).to_contain_text("已上传")
-        if workflow == "h3_pose_transfer":
+        if not keep_background:
             bg = host.locator("[data-media-key=background_image]")
-            if bg.is_visible():
-                bg.locator("input[type=file]").set_input_files(str(png(tmp_path, "hall.png", "maroon")))
-                expect(bg.locator(".fn")).to_contain_text("已上传")
+            expect(bg).to_be_visible()
+            bg.locator("input[type=file]").set_input_files(str(png(tmp_path, "hall.png", "maroon")))
+            expect(bg.locator(".fn")).to_contain_text("已上传")
         host.locator("#param_mode").select_option("single")
         host.locator("#genBtn").click()
         expect(host.locator(".task-badge")).to_contain_text("排队")
@@ -92,7 +100,8 @@ def test_h3_pose_form_uploads_and_submits(browser, tmp_path, workflow, width):
         assert payload["workflow"] == workflow
         assert payload["media"]["source_video"].startswith("token-") and payload["media"]["person_image"].startswith("token-")
         assert payload["params"]["mode"] == "single" and payload["params"]["duration"] == 3
-        assert "<Picture 1>" in (payload.get("prompt") or payload["params"].get("prompt", ""))
+        assert payload["params"]["keep_background"] is keep_background
+        assert payload["params"].get("prompt", "") == ""
         assert {u["input_key"] for u in uploads} >= {"source_video", "person_image"}
         page.screenshot(path=str(tmp_path / f"{workflow}-{width}.png"), full_page=True)
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")

@@ -5091,6 +5091,147 @@
    }
   },
   {
+   "id": "h3_pose",
+   "name": "MiniMax H3 · 人物替换 / 动作迁移（姿态锁）",
+   "kind": "video",
+   "backend": "runninghub",
+   "section": "MiniMax H3",
+   "desc": "上传源视频和人物图，服务端自动描述人物并生成六段式提示词。保留原视频背景可替换人物，关闭后迁移动作到参考场景。split 每约 5 秒分段，single 整段生成。",
+   "rh_workflow_id": "1904136902449209346",
+   "rh_media": {
+    "source_video": {
+     "node": "10",
+     "field": "video",
+     "type": "video",
+     "label": "源视频（动作来源）",
+     "required": true,
+     "group": "素材"
+    },
+    "person_image": {
+     "node": "7",
+     "field": "image",
+     "type": "image",
+     "label": "人物图",
+     "required": true,
+     "group": "素材"
+    },
+    "background_image": {
+     "node": "70",
+     "field": "image",
+     "type": "image",
+     "required": false,
+     "label": "背景图（可选，关掉“保留原视频背景”时用作 <Picture 2>）",
+     "depends_on": {
+      "key": "keep_background",
+      "value": false
+     }
+    }
+   },
+   "rh_params": {
+    "keep_background": {
+     "type": "boolean",
+     "default": true,
+     "label": "保留原视频背景",
+     "description": "开：人物替换，场景沿用源视频。关：动作迁移，场景用背景图；没传背景图就用人物图自带的背景。"
+    },
+    "prompt": {
+     "label": "补充说明（可不填）",
+     "type": "text",
+     "group": "基本设置",
+     "required": false,
+     "max_length": 20000,
+     "description": "不填或写一句话即可：服务端会先看源视频和人物图，自动写出具体的六段式提示词再生成。粘贴完整六段式提示词则原样使用。",
+     "default": "",
+     "allow_blank": true
+    },
+    "mode": {
+     "label": "生成模式",
+     "type": "select",
+     "default": "split",
+     "group": "基本设置",
+     "options": [
+      {
+       "value": "split",
+       "name": "分段（每 5 秒一段，省积分）"
+      },
+      {
+       "value": "single",
+       "name": "整段一次生成（动作更稳）"
+      }
+     ]
+    },
+    "duration": {
+     "label": "源视频时长（秒）",
+     "type": "float",
+     "default": 5,
+     "min": 1,
+     "max": 30,
+     "step": 0.1,
+     "group": "基本设置",
+     "description": "按源视频实际时长填写，决定生成帧数与分段数。"
+    },
+    "width": {
+     "label": "宽",
+     "type": "int",
+     "default": 640,
+     "min": 256,
+     "max": 1280,
+     "group": "高级设置"
+    },
+    "height": {
+     "label": "高",
+     "type": "int",
+     "default": 1152,
+     "min": 256,
+     "max": 1280,
+     "group": "高级设置"
+    },
+    "seed": {
+     "label": "随机种子（-1 为随机）",
+     "type": "int",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "group": "高级设置"
+    },
+    "control_strength": {
+     "label": "姿态锁强度",
+     "type": "float",
+     "default": 0.8,
+     "min": 0,
+     "max": 1.5,
+     "step": 0.05,
+     "group": "高级设置"
+    }
+   },
+   "prompt_presets": [
+    {
+     "name": "舞蹈大动作",
+     "prompt": "动作幅度大、转身快时，手指完整清晰不粘连，脚踩实地面不滑步，头发和裙摆随动作自然摆动，不出现肢体变形、拉伸或重影"
+    },
+    {
+     "name": "口播近景",
+     "prompt": "近景口播：从头到尾是同一张脸，五官、妆容和发型不漂移，口型与原视频音轨同步，眨眼和表情自然，手势沿用原视频"
+    },
+    {
+     "name": "礼服薄纱",
+     "prompt": "礼服或薄纱面料：薄纱下的皮肤平整自然，面料层次和褶皱按人物图，不露出原视频人物的短裤、内衬或衣服轮廓，裙摆随动作轻盈飘动"
+    },
+    {
+     "name": "整套换装",
+     "prompt": "整套换装：上衣、下装、鞋子的款式、颜色、长短和轮廓全部按人物图，不残留原视频衣服的褶皱、图案、领口或袖口形状"
+    },
+    {
+     "name": "多人只换主角",
+     "prompt": "画面里有多人时只替换中央的主要人物，其余人物的外貌、服装和动作保持原视频不变，不合并、不复制人物"
+    },
+    {
+     "name": "保持原镜头节奏",
+     "prompt": "镜头运动、景别和动作节奏严格跟原视频同步，不加速、不慢放，不新增转场或运镜，首尾帧与原视频对齐"
+    }
+   ]
+  },
+  {
    "id": "h3_pose_replace",
    "name": "MiniMax H3 · 人物替换（姿态锁 Turbo）",
    "kind": "video",
@@ -5212,7 +5353,8 @@
      "name": "多人·只换主角",
      "prompt": "subject_definitions:\n<Video 1> 是源视频，画面中可能有多个人物。成片只把 <Video 1> 中最主要的人物（画面中央、占比最大、动作最多的那位）替换为 <Subject 1>，其他人物保持原样。\n<Subject 1> 是 <Picture 1> 中的人物：五官、发型、妆容、服装与配饰以 <Picture 1> 为准。\n\nsummary:\n成片是 <Subject 1> 代替 <Video 1> 的主角，在原场景中完成主角的全部动作；其他人物的外貌、位置与动作不变，音轨沿用 <Video 1>。\n\nretention_analysis:\n<Video 1>（场景、主角动作与其他人物）：保留场景、光线、机位、构图、主角的动作与节奏，以及其他人物的外貌、服装和动作；不保留主角原来的脸、发型和服装。\n<Picture 1>（主角身份与服装）：保留脸部特征、发型、服装与配饰；不使用 <Picture 1> 的背景。\n\ndetailed_description:\n只有主角被替换成 <Subject 1>，其他人物不变成 <Subject 1> 的样子，也不被删除或增加；人物之间的前后遮挡关系与 <Video 1> 一致。<Subject 1> 的姿态、手部和脚步逐帧对应原主角，服装按 <Picture 1> 随动作自然摆动，光影与原场景统一。\n\noverall_soundscape:\n沿用 <Video 1> 的原始音轨与环境声。\n\nnon_diegetic_music:\n沿用 <Video 1> 中已有的音乐，不另加配乐。"
     }
-   ]
+   ],
+   "hidden": true
   },
   {
    "id": "h3_pose_transfer",
@@ -5344,7 +5486,8 @@
      "name": "礼服·有背景图",
      "prompt": "subject_definitions:\n<Video 1> 是动作参考视频，只提供人物的动作、节奏和音轨。成片不使用 <Video 1> 的场景，也不使用原人物的外貌和服装。\n<Subject 1> 是 <Picture 1> 中的人物，穿着 <Picture 1> 中的礼服（薄纱、蕾丝、刺绣或长裙）：款式、颜色、透明度、花纹、裙长、头饰与配饰以 <Picture 1> 为准。\n<Scene 1> 是 <Picture 2> 的场景。\n\nsummary:\n成片是穿着 <Picture 1> 礼服的 <Subject 1> 在 <Scene 1> 中完成 <Video 1> 的动作，动作与节奏和 <Video 1> 一致，音轨沿用 <Video 1>。背景只使用 <Picture 2>，不使用 <Picture 1> 的背景，也不使用 <Video 1> 的场景。\n\nretention_analysis:\n<Video 1>（动作与音轨）：保留身体动作、手部位置、头部转向、表情变化、节奏和景别；原人物的服装完全不保留，尤其不保留原衣服在腰部、腹部和腿部的褶皱、勒痕和边线。\n<Picture 1>（人物）：保留脸部特征、发型、妆容、服装与配饰；不使用 <Picture 1> 的背景。\n<Picture 2>（场景）：保留背景的陈设、地面、光线与色调，作为固定背景。\n\ndetailed_description:\n<Subject 1> 自然地站在 <Scene 1> 的地面上，大小与透视符合场景纵深，脚下有与场景光源方向一致的阴影；人物的受光方向、色温和清晰度与 <Picture 2> 统一，没有抠图感或白边。<Subject 1> 的动作逐帧对应 <Video 1>。薄纱下透出的皮肤平滑干净，没有褶皱或纹路；长裙从腰部自然垂下，裙摆长度按 <Picture 1>，抬腿和转身时裙摆随动作展开、落下，不露出原人物的短裤或裤腿形状。薄纱、披帛和流苏随动作轻盈飘动，刺绣花纹在运动中清晰稳定。没有多余人物。\n\noverall_soundscape:\n沿用 <Video 1> 的原始音轨。\n\nnon_diegetic_music:\n沿用 <Video 1> 中已有的音乐，不另加配乐。"
     }
-   ]
+   ],
+   "hidden": true
   }
  ],
  "default_prompt_reset": true

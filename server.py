@@ -520,6 +520,12 @@ def load_jobs():
                         image["file"] = display_name
     # Cloud jobs with a provider task id are resumable without another submit.
     for j in _jobs.values():
+        if j.get('status') in ('running', 'recovering') and j.get('h3_describe_task_id') and not j.get('rh_task_id'):
+            # Safe restart policy: never treat description text as video, never submit H3.
+            # Read-only startup billing backfill queries the description ID separately.
+            j.update(status='error', queue_hold=False, provider_status='DESCRIBE_INTERRUPTED',
+                     provider_failure_confirmed_at=time.time(),
+                     error='提示词自动生成阶段服务重启，未提交视频生成（未扣视频积分）；描述任务费用待核对')
         if j.get("status") == "running":
             if j.get("sequence_mode") in RETIRED_SEQUENCE_MODES:
                 j["status"] = "error"
@@ -799,7 +805,11 @@ def resolve_upload_capabilities(workflow, submitted_media, session_id, params=No
                 raise ValueError("upload token invalid or expired")
             if not secrets.compare_digest(str(row.get("session_hash") or ""), _session_hash(session_id)):
                 raise ValueError("upload session mismatch")
-            if row.get("workflow") != workflow.get("id"):
+            # Historical H3 drafts migrate to the merged entry. Keep owner,
+            # expiry, media type and input-key checks; allow only this direction.
+            migrated_h3 = (workflow.get('id') == 'h3_pose'
+                           and row.get('workflow') in ('h3_pose_replace', 'h3_pose_transfer'))
+            if row.get("workflow") != workflow.get("id") and not migrated_h3:
                 raise ValueError("upload workflow mismatch")
             if row.get("input_key") != key:
                 raise ValueError("upload input mismatch")
@@ -1285,6 +1295,7 @@ def public_workflow(w):
         "batch_max": w.get("batch_max", 1), "hd": w.get("hd", []),
         "translate_default": w.get("translate_default", True),
         "kind": w.get("kind", "image"),
+        "hidden": bool(w.get("hidden")),
         "rh_media": public_controls(w.get("rh_media", {})),
         "rh_params": public_controls(w.get("rh_params", {})),
         "params_defaults": w.get("params_defaults", {}),
@@ -1455,6 +1466,10 @@ def public_job_error(job):
         return None
     job_id = str((job or {}).get("id") or "unknown")[:64]
     backend = str((job or {}).get("generation_backend") or "cloud")
+    if job.get('provider_status') == 'DESCRIBE_INTERRUPTED':
+        return '提示词自动生成阶段服务重启，未提交视频生成（未扣视频积分）；描述任务费用待核对'
+    if job.get('h3_describe_failed'):
+        return '提示词自动生成失败，未提交视频生成（未扣视频积分）'
     if backend == 'cloud' and _rh_balance_rejection(error):
         reason = '后续提交失败' if job.get('rh_task_id') else '任务未提交'
         return f"云端账户余额不足，{reason}。请联系管理员检查额度。面板任务号 {job_id}"
@@ -1943,7 +1958,12 @@ def rh_query(task_id, job=None):
         job.pop("rh_coins" if unit == "POINT" else "rh_points", None)
         field = "rh_points" if unit == "POINT" else "rh_coins"
         if billing.get(field) is not None:
-            job[field] = billing[field]
+            if job.get('h3_describe_task_id'):
+                stage = 'describe' if str(task_id) == str(job['h3_describe_task_id']) else 'video'
+                job['h3_' + stage + '_' + ('points' if unit == 'POINT' else 'coins')] = billing[field]
+                rh_total_h3_billing(job, unit)
+            else:
+                job[field] = billing[field]
     if status == "FAILED":
         if job is not None:
             job.update(provider_status='FAILED', provider_finished=time.time())
@@ -1956,19 +1976,21 @@ def rh_query(task_id, job=None):
 
 def backfill_rh_coins(job):
     """Fill either billing unit once; revisit coin-only checks predating POINT support."""
+    if job.get('h3_describe_task_id') and job.get('status') in ('done', 'error'):
+        return rh_backfill_h3_billing(job)
     def amount():
         billing = public_rh_billing(job)
         return billing["rh_points"] if billing["rh_billing_unit"] == "POINT" else billing["rh_coins"]
     if amount() is not None:
         return amount()
-    if job.get("status") not in ("done", "error") or not job.get("rh_task_id"):
+    if job.get("status") not in ("done", "error") or not (job.get("rh_task_id") or job.get("h3_describe_task_id")):
         return None
     if job.get("rh_billing_checked"):
         return None
     job["rh_billing_checked"] = True
     job["rh_coins_checked"] = True
     try:
-        rh_query(job["rh_task_id"], job=job)
+        rh_query(job.get("rh_task_id") or job["h3_describe_task_id"], job=job)
     except Exception:
         return amount()
     return amount()
@@ -3543,22 +3565,29 @@ def rh_build_h3_optimized_graph(job, w):
 def rh_build_h3_pose_graph(job, w):
     """Pose-locked H3 replace/transfer graph built server-side from the trusted schema."""
     media, params = normalize_rh_workflow_inputs(w, job.get('provider_media') or {}, job.get('params') or {})
+    task = w.get('h3_pose_task') or ('replace' if params.get('keep_background', True) else 'transfer')
+    background = media.get('background_image') if task == 'transfer' else None
     seed = params.get('seed', -1)
     if seed < 0:
         identity = str(job.get('id') or job.get('client_request_id') or 'offline-preview')
         digest = hmac.new(SESSION_SECRET, ('h3-pose-seed:'+identity).encode(), hashlib.sha256).digest()
         seed = int.from_bytes(digest[:8], 'big') % (2**53)
     return h3_pose_workflow.build_graph(
-        w['h3_pose_task'], params['mode'], media['source_video'], media['person_image'],
-        params['prompt'], round(params['duration'] * h3_pose_workflow.FPS),
-        background=media.get('background_image'), width=params['width'], height=params['height'],
+        task, params['mode'], media['source_video'], media['person_image'],
+        job.get('h3_prompt', params.get('prompt', '')), round(params['duration'] * h3_pose_workflow.FPS),
+        background=background, width=params['width'], height=params['height'],
         seed=seed, control_strength=params['control_strength'],
-        filename_prefix='JT_H3_Pose_' + w['h3_pose_task'])
+        control_end=h3_pose_workflow.CONTROL_END, pose_face=h3_pose_workflow.POSE_FACE,
+        bg_plate=task == 'transfer' and not background, filename_prefix='JT_H3_Pose_' + task)
 
 
 def rh_submit_h3_pose(job, w):
     """Submit the server-built pose graph once; an ambiguous response is polled, never resent."""
-    graph = rh_build_h3_pose_graph(job, w)
+    return rh_submit_h3_pose_graph(job, w, rh_build_h3_pose_graph(job, w))
+
+
+def rh_submit_h3_pose_graph(job, w, graph, describe=False):
+    """Both stages submit exactly once; description IDs never become final-result IDs."""
     body = {'apiKey': RH_KEY, 'workflowId': w['rh_workflow_id'],
             'workflow': json.dumps(graph, ensure_ascii=False), 'nodeInfoList': [],
             'addMetadata': False, 'usePersonalQueue': False, 'instanceType': 'default'}
@@ -3570,10 +3599,15 @@ def rh_submit_h3_pose(job, w):
     except Exception as error:
         raise RuntimeError('RH submit outcome unknown after transport failure; not retried to avoid duplicate charge') from error
     task_id = (result.get('data') or {}).get('taskId') if isinstance(result.get('data'), dict) else None
+    if task_id and describe:
+        job['h3_describe_task_id'] = str(task_id)
+        with _lock_jobs:
+            save_jobs()
     if result.get('code') == 0 and task_id:
         return str(task_id)
     if task_id:
-        persist_provider_task(job, str(task_id))
+        if not describe:
+            persist_provider_task(job, str(task_id))
         raise ProviderStateUncertain('RH submission returned a task id with an unconfirmed state')
     if result.get('code') not in (None, 0):
         raise ProviderTaskFailed('RH submission rejected: code=' + str(result.get('code')))
@@ -3688,10 +3722,147 @@ def _rh_apply_stocking_postprocess(job, base_images, preset_id):
     return enhanced or base_images
 
 
+def rh_total_h3_billing(job, unit='POINT'):
+    """Recompute from stage amounts, so polling/recovery never counts a stage twice."""
+    from decimal import Decimal
+    suffix = 'points' if unit == 'POINT' else 'coins'
+    amounts = [job.get('h3_' + stage + '_' + suffix) for stage in ('describe', 'video')]
+    valid = [normalize_rh_amount(value) for value in amounts]
+    job['rh_billing_unit'] = unit
+    job['rh_' + suffix] = format(sum((Decimal(v) for v in valid if v is not None), Decimal(0)), 'f')
+
+
+def rh_backfill_h3_billing(job):
+    """Read-only recovery of missing stage charges, including interrupted descriptions.
+
+    Runs in the existing startup backfill worker. Never changes terminal job state
+    or submits H3; a still-running description may finish billing after restart.
+    """
+    if job.get('h3_billing_checked'):  # at most one backfill per job (startup scans every job each restart)
+        return job.get('rh_points') if job.get('rh_billing_unit') == 'POINT' else job.get('rh_coins')
+    job['h3_billing_checked'] = True
+    for stage, key in (('describe', 'h3_describe_task_id'), ('video', 'rh_task_id')):
+        task_id = job.get(key)
+        if not task_id or any(job.get('h3_' + stage + '_' + unit) is not None for unit in ('points', 'coins')):
+            continue
+        # Only an interrupted description may still be running upstream; terminal tasks need one query.
+        wait = 600 if (stage == 'describe' and job.get('provider_status') in ('DESCRIBE_INTERRUPTED', 'DESCRIBE_FAILED')) else 0
+        deadline = time.monotonic() + wait
+        while True:  # at least one query
+            snapshot = dict(job)
+            terminal = False
+            try:
+                status, _ = rh_query(task_id, job=snapshot)
+                terminal = status == 'SUCCESS'
+            except ProviderTaskFailed:
+                terminal = True
+            except Exception:
+                pass
+            for field in ('rh_billing_unit', 'rh_points', 'rh_coins',
+                          'h3_describe_points', 'h3_video_points', 'h3_describe_coins', 'h3_video_coins'):
+                if field in snapshot:
+                    job[field] = snapshot[field]
+            with _lock_jobs:
+                save_jobs()
+            if terminal or time.monotonic() >= deadline:
+                break
+            time.sleep(8)
+    return job.get('rh_points') if job.get('rh_billing_unit') == 'POINT' else job.get('rh_coins')
+
+
+def rh_download_h3_description(url):
+    """Only RH result hosts, public pinned HTTPS, no redirects, <=64 KiB / 30 seconds."""
+    from membership_media import _public_endpoint_before
+    parsed = urllib.parse.urlsplit(url)
+    host = parsed.hostname or ''
+    # runninghub.ai outputs are served from rh-hk-images.xiaoyaoyou.com (seen 2026-11-19 in /task/openapi/outputs).
+    if not (host in ('rh-images.xiaomy.net', 'runninghub.oss-cn-beijing.aliyuncs.com', 'rh-hk-images.xiaoyaoyou.com',
+                     'rh-hk-images-1252422369.cos.ap-hongkong.myqcloud.com')
+            or host.endswith('.xiaoyaoyou.com')
+            or host == 'runninghub.ai' or host.endswith('.runninghub.ai')
+            or host == 'runninghub.cn' or host.endswith('.runninghub.cn')):
+        raise ValueError('untrusted RH description URL')
+    deadline = time.monotonic() + 30
+    parsed, address = _public_endpoint_before(url, deadline)
+    connection = http.client.HTTPSConnection(parsed.hostname, 443, timeout=max(.01, deadline-time.monotonic()))
+    connection._create_connection = lambda addr, timeout=30, source_address=None: socket.create_connection((address, 443), timeout, source_address)
+    def expire():
+        sock = connection.sock
+        if sock:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        connection.close()
+    timer = threading.Timer(max(.01, deadline-time.monotonic()), expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        connection.request('GET', urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, '')),
+                           headers={'Accept-Encoding': 'identity'})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError('RH description download failed')
+        data = response.read(65537)
+        if len(data) > 65536 or time.monotonic() > deadline:
+            raise ValueError('RH description download exceeded limit')
+        return data.decode('utf-8-sig')
+    finally:
+        timer.cancel()
+        connection.close()
+
+
+def rh_prepare_h3_prompt(job, w):
+    """Describe first unless the user supplied a concrete complete prompt."""
+    h3 = h3_pose_workflow
+    media, params = normalize_rh_workflow_inputs(w, job.get('provider_media') or {}, job.get('params') or {})
+    hint = params.get('prompt', '')
+    compact = lambda text: re.sub(r'\s+', '', str(text or ''))
+    templates = set()
+    for wid in ('h3_pose_replace', 'h3_pose_transfer'):
+        legacy = WORKFLOWS.get(wid, {})
+        templates.add(compact(legacy.get('rh_params', {}).get('prompt', {}).get('default')))
+        templates.update(compact(row.get('prompt')) for row in legacy.get('prompt_presets', []))
+    if h3.is_six_section(hint) and compact(hint) not in templates:
+        job['h3_prompt'] = hint
+        return
+    task = w.get('h3_pose_task') or ('replace' if params.get('keep_background', True) else 'transfer')
+    background = media.get('background_image') if task == 'transfer' else None
+    try:
+        graph = h3.build_describe_graph(media['source_video'], media['person_image'],
+                    round(params['duration'] * h3.FPS), background, need_scene=task == 'transfer')
+        task_id = rh_submit_h3_pose_graph(job, w, graph, describe=True)
+        job['progress_pct'] = 3
+        _rh_wait_task(job, task_id, time.time() + 600, 3, 9)
+        texts = {}
+        for row in rh_output_details(task_id):
+            url = row.get('fileUrl') or row.get('url') or ''
+            name = pathlib.PurePosixPath(urllib.parse.unquote(urllib.parse.urlsplit(url).path)).name
+            if name.lower().endswith('.txt'):
+                texts[name] = rh_download_h3_description(url)
+        desc = h3.parse_descriptions(texts)
+        if not desc.get('target'):
+            raise ValueError('missing target description')
+        job['h3_descriptions'] = desc
+        # Transfer without an uploaded background uses a generated Picture 2 plate.
+        job['h3_prompt'] = h3.compose_prompt(task, desc, hint=hint, has_background=task == 'transfer')
+        with _lock_jobs:
+            save_jobs()
+    except Exception as error:
+        # Failure (including uncertain description transport) never submits a video.
+        # Keep any known description charge; membership video units settle as failure.
+        job['provider_status'] = 'DESCRIBE_FAILED'
+        job['h3_describe_failed'] = True
+        if job.get('h3_describe_task_id') and job.get('h3_describe_points') is None and job.get('h3_describe_coins') is None:
+            threading.Thread(target=rh_backfill_h3_billing, args=(job,), daemon=True).start()
+        raise ProviderTaskFailed('提示词自动生成失败，未提交视频生成（未扣视频积分）') from error
+
+
 def rh_run_h3_pose(job, w):
     """H3 pose replace/transfer: submit server graph -> poll -> result URLs (+ billing via rh_query)."""
     job["submit_started"] = time.time()
     job["provider_status"] = "SUBMITTING"
+    rh_prepare_h3_prompt(job, w)
     task_id = rh_submit_h3_pose(job, w)
     persist_provider_task(job, task_id)
     job["progress_pct"] = 5
@@ -4108,7 +4279,7 @@ def video_queue_snapshot(session_id, page='video'):
         rows = []
         for j in active + recent:
             row = {k: j.get(k) for k in ('id', 'workflow', 'wf_name', 'status', 'provider_status', 'progress_pct',
-                                        'created', 'elapsed', 'prompt', 'negative_prompt', 'rh_coins', 'queue_revision')}
+                                        'created', 'elapsed', 'prompt', 'negative_prompt', 'rh_coins', 'queue_revision', 'h3_prompt')}
             row.update(public_rh_billing(j))
             row.update(media=public_job_media(j.get('media')), params=public_job_params(j),
                        error=public_job_error(j), position=positions.get(j['id']),
@@ -4246,7 +4417,7 @@ def edit_video_queue(session_id, body, page='video'):
             _, params = normalize_rh_workflow_inputs(w, job['media'], proposed)
             prompt = str(next((params[key] for key in ('prompt', 'instruction', 'requirements', 'text', 'positive')
                                if params.get(key) not in (None, '')), body.get('prompt', job['prompt']))).strip()
-            if not prompt and page == 'video':
+            if not prompt and page == 'video' and (w.get('rh_params') or {}).get('prompt', {}).get('required') is not False:
                 raise ValueError('提示词不能为空')
             job.update(params=params, prompt=prompt, negative_prompt=str(params.get('negative', job.get('negative_prompt', ''))))
             job['selection_snapshot'] = upload_bound_snapshot(w, job['media'], params, None, page)
@@ -4274,7 +4445,7 @@ def run_job(job):
         if generation_backend == "cloud":
             if w.get("kind") == "ai_app":
                 rh_run_ai_app(job, w)
-            elif w.get("kind") == "video" and w.get("h3_pose_task"):
+            elif w.get("kind") == "video" and (w.get("h3_pose_task") or w.get('id') == 'h3_pose'):
                 rh_run_h3_pose(job, w)
             elif w.get("kind") == "video":
                 rh_run_video(job, w)
@@ -5113,7 +5284,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "api_upstream_model", "api_upstream_quality", "api_upstream_size",
                     "api_provider_size",
                     "media", "params", "history_cleared", "task_cleared", "gallery_cleared",
-                    "client_request_id",
+                    "client_request_id", "h3_prompt",
                     "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                 )
                 j = {k: src.get(k) for k in allowed}
@@ -5201,7 +5372,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "api_prompt_compacted", "api_upstream_prompt_chars",
                         "api_upstream_model", "api_upstream_quality", "api_upstream_size",
                         "api_provider_size",
-                        "client_request_id", "history_cleared", "task_cleared", "gallery_cleared",
+                        "client_request_id", "history_cleared", "task_cleared", "gallery_cleared", "h3_prompt",
                         "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                     )
                     j = {k: src.get(k) for k in allowed}
@@ -5943,7 +6114,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if w.get("kind") not in allowed_kinds or w.get("backend") != "runninghub":
                 return self._send(400, b'{"error":"not a video workflow"}')
             prompt = str(body.get("prompt", "")).strip()
-            if not prompt and task_page == 'video':
+            if not prompt and task_page == 'video' and (w.get('rh_params') or {}).get('prompt', {}).get('required') is not False:
                 return self._send(400, b'{"error":"prompt empty"}')
             negative_prompt = str(body.get("negative_prompt", "")).strip()
             submitted_media = body.get("media") or {}
