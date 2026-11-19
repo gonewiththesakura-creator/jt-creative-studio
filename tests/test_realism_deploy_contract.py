@@ -1491,15 +1491,32 @@ FEEADCA_ASSET_RENAMES = {
 
 PRE_H3_POSE_EXTRA_PATHS = ('h3_pose_workflow.py',)
 
+# 3764ebb rebuilt the video/realism bundles for built-in prompt presets (new name: earlier name).
+PROMPT_PRESETS_ASSET_RENAMES = {
+    'static/assets/realism.324a3f833215.css': 'static/assets/realism.641e6d08df39.css',
+    'static/assets/realism.be84834193c1.js': 'static/assets/realism.70ee2c91c583.js',
+    'static/assets/video.066b9b3190df.js': 'static/assets/video.73d84874ba46.js',
+    'static/assets/video.5b760a78b160.css': 'static/assets/video.5cef5d35115c.css',
+}
+
+
+def pre_prompt_presets_paths(module):
+    """Candidates before 3764ebb shipped the video/realism bundles under their earlier names."""
+    return tuple(PROMPT_PRESETS_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_h3_pose_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_prompt_presets_paths(module))
+
 
 def use_pre_h3_pose_paths(monkeypatch, module):
     """Historical candidates predate the h3_pose_workflow.py runtime module."""
-    paths = tuple(path for path in module.RELEASE_RELATIVE_PATHS if path not in PRE_H3_POSE_EXTRA_PATHS)
+    paths = tuple(path for path in pre_prompt_presets_paths(module) if path not in PRE_H3_POSE_EXTRA_PATHS)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', paths)
 
 
 def use_feeadca_paths(monkeypatch, module):
-    paths = tuple(FEEADCA_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS
+    paths = tuple(FEEADCA_ASSET_RENAMES.get(path, path) for path in pre_prompt_presets_paths(module)
                   if path not in PRE_H3_POSE_EXTRA_PATHS)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', paths)
 
@@ -1809,8 +1826,9 @@ def test_studio_image_retry_and_bugfix_exceptions_do_not_accept_each_other(monke
 RH_H3_POSE_HEAD = 'ea1f88a3f697f88501154de68bc32e10ec5db729'
 
 
-def test_rh_h3_pose_exception_accepts_the_exact_reviewed_payload():
+def test_rh_h3_pose_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_h3_pose_paths(monkeypatch, module)
     assert module.REVIEWED_RH_H3_POSE_COMMIT == RH_H3_POSE_HEAD
     assert module.REVIEWED_RH_H3_POSE_RUNTIME_SHA256 == (
         'cbd77b42e33b1412ef5089a3e7f4f8d37ae19e05481d854ebfef78b352812a75')
@@ -1827,8 +1845,9 @@ def test_rh_h3_pose_exception_accepts_the_exact_reviewed_payload():
 @pytest.mark.parametrize('current', [IMAGE_RETRY_HEAD, STUDIO_BUGFIX_HEAD,
                                      'a9baed33262000089a7bd04a5431c35efb5b1b73',  # live before this release
                                      '100c8bb', 'HEAD', 'A' * 40, None])
-def test_rh_h3_pose_exception_rejects_other_commits(current):
+def test_rh_h3_pose_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_h3_pose_paths(monkeypatch, module)
     assert not module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
@@ -1840,6 +1859,8 @@ def test_rh_h3_pose_and_image_retry_exceptions_do_not_accept_each_other():
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_rh_h3_pose_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_h3_pose_paths(monkeypatch, module)
+    assert module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -1849,3 +1870,50 @@ def test_rh_h3_pose_exception_rejects_payload_drift(monkeypatch, changed_payload
         return original(commit, **kwargs)
     monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
     assert not module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)
+
+
+PROMPT_PRESETS_HEAD = '3764ebb2f78489b1a865ddaa17d5e53138d62785'
+
+
+def test_prompt_presets_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_PROMPT_PRESETS_COMMIT == PROMPT_PRESETS_HEAD
+    assert module.REVIEWED_PROMPT_PRESETS_RUNTIME_SHA256 == (
+        'bf8c9b2918277d51f690ffcc0100d94ce2da2fd3fa488ae2884a9dfe93753921')
+    assert module.REVIEWED_PROMPT_PRESETS_FRONTEND_SHA256 == (
+        '64fbc40d427d5e31ee946aeb244584b0042b6915d29e5d5525bc8c0b56f5ee78')
+    assert set(PROMPT_PRESETS_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_PROMPT_PRESETS_RELEASE_PATHS_SHA256 == (
+        '3e021329357e7658197c68054f79d0b7d9796b6dc42826bfab319106919d9017')
+    assert module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)
+    assert not module.reviewed_prompt_presets_patch('unreviewed-canary', PROMPT_PRESETS_HEAD)
+
+
+@pytest.mark.parametrize('current', [RH_H3_POSE_HEAD,
+                                     'edb34b76c2f54d558629e296fae4b8948c5e7f44',  # live before this release
+                                     '3764ebb', 'HEAD', 'A' * 40, None])
+def test_prompt_presets_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+def test_prompt_presets_and_h3_pose_exceptions_do_not_accept_each_other(monkeypatch):
+    module = load_module()
+    assert not module.reviewed_rh_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)
+    use_h3_pose_paths(monkeypatch, module)
+    assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, RH_H3_POSE_HEAD)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_prompt_presets_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)

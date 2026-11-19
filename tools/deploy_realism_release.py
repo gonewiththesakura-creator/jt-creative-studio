@@ -2699,6 +2699,62 @@ def reviewed_rh_h3_pose_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_PROMPT_PRESETS_COMMIT = "3764ebb2f78489b1a865ddaa17d5e53138d62785"
+REVIEWED_PROMPT_PRESETS_RUNTIME_SHA256 = "bf8c9b2918277d51f690ffcc0100d94ce2da2fd3fa488ae2884a9dfe93753921"
+REVIEWED_PROMPT_PRESETS_FRONTEND_SHA256 = "64fbc40d427d5e31ee946aeb244584b0042b6915d29e5d5525bc8c0b56f5ee78"
+REVIEWED_PROMPT_PRESETS_RELEASE_PATHS_SHA256 = "3e021329357e7658197c68054f79d0b7d9796b6dc42826bfab319106919d9017"
+
+
+def reviewed_prompt_presets_patch(tested_commit, current_head):
+    """Accept only the reviewed 3764ebb payload (owner: "做成内置预设", 2026-11-18).
+
+    3764ebb (on top of the live edb34b7) lets a workflow carry built-in prompt
+    presets: config.json gains prompt_presets (six per workflow) for
+    h3_pose_replace / h3_pose_transfer, server.py public_workflow passes them
+    through public_prompt_presets (name + prompt only, at most six), and the
+    shared preset box (sources/video_prompt_presets.js, rebuilt video/realism
+    bundles) shows a built-in preset in any slot the browser has not saved.
+    Generation, upload, billing and the DreamAPI path are unchanged; this is an
+    exact offline-review exception, not a new DreamAPI canary result.
+
+    Same structure as reviewed_rh_h3_pose_patch: pin the complete deployed path
+    set (222, with the renamed video/realism assets) plus runtime/frontend
+    fingerprints, require every deployed byte to equal 3764ebb, and allow only
+    review, test and documentation follow-ups.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_PROMPT_PRESETS_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_PROMPT_PRESETS_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_PROMPT_PRESETS_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_PROMPT_PRESETS_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_PROMPT_PRESETS_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_PROMPT_PRESETS_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2731,7 +2787,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_studio_v2_patch(commit, current_head)
                                 or reviewed_studio_bugfix_patch(commit, current_head)
                                 or reviewed_studio_image_retry_patch(commit, current_head)
-                                or reviewed_rh_h3_pose_patch(commit, current_head))
+                                or reviewed_rh_h3_pose_patch(commit, current_head)
+                                or reviewed_prompt_presets_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2760,6 +2817,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_studio_bugfix_patch(commit, current_head)
                           or reviewed_studio_image_retry_patch(commit, current_head)
                           or reviewed_rh_h3_pose_patch(commit, current_head)
+                          or reviewed_prompt_presets_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
