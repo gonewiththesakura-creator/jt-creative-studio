@@ -1291,8 +1291,18 @@ def public_workflow(w):
         "fixed_features": w.get("fixed_features", []),
         "prompt_placeholder": w.get("prompt_placeholder"),
         "prompt_hint": w.get("prompt_hint"),
+        "prompt_presets": public_prompt_presets(w.get("prompt_presets")),
     }
     return _json_safe_integer_metadata(result)
+
+
+def public_prompt_presets(rows):
+    """Built-in prompt presets shown in the six preset slots: names and prompt text only."""
+    presets = []
+    for row in (rows if isinstance(rows, list) else [])[:6]:
+        if isinstance(row, dict) and isinstance(row.get("prompt"), str) and row["prompt"].strip():
+            presets.append({"name": str(row.get("name") or "")[:24], "prompt": row["prompt"][:20000]})
+    return presets
 
 
 def realism_history_jobs(jobs):

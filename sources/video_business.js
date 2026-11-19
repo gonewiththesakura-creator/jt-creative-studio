@@ -68,7 +68,7 @@ function renderForm(){const f=document.getElementById('wfForm'),workflow=cur,ver
     else{inp=document.createElement('input');inp.type=(p.type==='number'||p.type==='float'||p.type==='int'||p.vtype==='int'||p.vtype==='float')?'number':'text';if(p.min!==undefined)inp.min=p.min;if(p.max!==undefined)inp.max=p.max;if(p.step!==undefined)inp.step=p.step;else if(p.type==='int'||p.vtype==='int')inp.step='1'}
     inp.id='param_'+key;inp.dataset.paramType=p.vtype||p.type||'text';const d=paramDefault(key,p);if(d!==undefined){if(inp.type==='checkbox')inp.checked=d===true;else inp.value=d}f.appendChild(inp);if(key==='duration'){const note=document.createElement('div');note.id='durationAutoNote';note.className='note';note.setAttribute('aria-live','polite');note.textContent=state.durationSelection?.note||'选择视频后自动读取时长，可手动修改';f.appendChild(note);inp.addEventListener('input',()=>{if(state.durationSelection){state.durationSelection.manual=true;state.durationSelection.value=inp.value;state.durationSelection.note='已手动设置时长';note.textContent=state.durationSelection.note}})}});
   if(state.negativePrompt&&!workflow.rh_params?.negative){const label=document.createElement('label'),input=document.createElement('textarea');label.textContent='负面提示词';input.id='param_negative';input.value=state.negativePrompt;input.oninput=()=>{state.negativePrompt=input.value};f.append(label,input)}
-  const promptInput=f.querySelector('#param_prompt');if(promptInput)renderPromptPresets(f,promptInput,workflow.id);
+  const promptInput=f.querySelector('#param_prompt');if(promptInput)renderPromptPresets(f,promptInput,workflow.id,workflow.prompt_presets);
   renderLoraSettings(f,params,state);
   enhanceRemixForm(f,workflow,state);
   installVideoCompactForm(f,workflow,state);

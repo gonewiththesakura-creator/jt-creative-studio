@@ -6,3 +6,4 @@
 .prompt-presets button:disabled{opacity:.35;cursor:default}.prompt-presets button:focus-visible{outline:2px solid #dbbc85;outline-offset:2px}
 .form .prompt-presets input{min-height:32px;padding:6px 8px;font-size:12px;margin:0}
 .prompt-preset-actions{display:grid;grid-template-columns:1fr 1.3fr 1fr;gap:6px;margin:7px 0}.prompt-presets .note{line-height:1.6}
+.prompt-presets button.builtin:not([aria-pressed=true]){border-style:dashed;color:#cdbb9c}

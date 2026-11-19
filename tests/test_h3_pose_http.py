@@ -95,3 +95,28 @@ def test_redo_keeps_media_prompt_and_settings(membership_env):
     child = env.panel._jobs[body["job_id"]]
     assert child["provider_media"] == job["provider_media"] and child["prompt"] == job["prompt"]
     assert child["params"]["mode"] == "single" and child["params"]["duration"] == 3
+
+
+def test_workflow_api_exposes_six_builtin_prompt_presets(membership_env):
+    import pathlib
+    import re
+    panel = membership_env.panel
+    docs = pathlib.Path(__file__).resolve().parents[1] / "docs" / "h3-pose" / "prompts" / "预设模板.json"
+    expected = json.loads(docs.read_text(encoding="utf-8"))
+    sections = ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                "overall_soundscape", "non_diegetic_music"]
+    for workflow in ("h3_pose_replace", "h3_pose_transfer"):
+        presets = panel.public_workflow(panel.WORKFLOWS[workflow])["prompt_presets"]
+        assert presets == expected[workflow] and len(presets) == 6
+        for preset in presets:
+            assert set(preset) == {"name", "prompt"} and 0 < len(preset["name"]) <= 24
+            assert re.findall(r"^([a-z_]+):$", preset["prompt"], re.M) == sections
+            assert ("<Picture 2>" in preset["prompt"]) == (preset["name"].endswith("有背景图"))
+    assert all(panel.public_workflow(w)["prompt_presets"] == [] for w in panel.WORKFLOWS.values()
+               if not w["id"].startswith("h3_pose"))
+    clean = panel.public_prompt_presets
+    assert clean(None) == [] and clean("x") == []
+    rows = [{"name": "n" * 30, "prompt": "p", "secret": 1}, {"name": "blank", "prompt": "  "}, "bad"] + \
+           [{"name": str(i), "prompt": "q"} for i in range(6)]
+    assert clean(rows) == [{"name": "n" * 24, "prompt": "p"}, {"name": "0", "prompt": "q"},
+                           {"name": "1", "prompt": "q"}, {"name": "2", "prompt": "q"}]
