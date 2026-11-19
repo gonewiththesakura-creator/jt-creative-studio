@@ -59,6 +59,7 @@ def page_theme(theme):
 def compact_css(css):
     # Comments and line indentation only; spacing inside rules and strings is kept.
     css = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
+    css = re.sub(r'\s*([{};])\s*', r'\1', css)
     return re.sub(r'\n\s+', '\n', css).strip() + '\n'
 
 

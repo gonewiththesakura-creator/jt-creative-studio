@@ -17,7 +17,7 @@ thumb=[p for p in ASSETS.glob('*.thumb.webp')]
 # 2026-11-11: creator library picture cards and paging; 454,054 bytes. Same budget as the navigation contract: 455,000.
 CREATOR_BUDGET=455_000
 checks={
- 'one lightweight asset per full preview':len(full)==14 and len(thumb)==14,
+ 'one lightweight asset per full preview':len(full)==15 and len(thumb)==15,
  'lightweight assets materially smaller':bool(thumb) and sum(p.stat().st_size for p in thumb)<=sum(p.stat().st_size for p in full)*0.45,
  'lightweight dimensions bounded':bool(thumb) and all(max(Image.open(p).size)<=640 for p in thumb),
  'realism two-stage preview':all(x in REALISM for x in ['WORKFLOW_PREVIEW_THUMBS','preloadWorkflowPreviews','loadFullWorkflowPreview','requestIdleCallback']),
@@ -31,7 +31,7 @@ checks={
  'all thumbs in atomic release':all(('static/previews/'+p.name) in DEPLOY for p in thumb),
  'versioned preview URLs':all(x in REALISM+CREATOR for x in ['?v=']),
  'immutable preview cache':all(x in SERVER for x in ['static/previews','max-age=31536000','immutable']),
- 'full quality assets preserved':len(full)==14,
+ 'full quality assets preserved':len(full)==15,
 }
 for k,v in checks.items():print(k,v)
 sys.exit(0 if all(checks.values()) else 1)

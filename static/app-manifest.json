@@ -1,21 +1,21 @@
 {
   "pages": {
     "/": {
-      "module": "/static/assets/index.244d97157e7f.js",
-      "markup": "/static/assets/index.e9057f5b222e.html",
-      "css": "/static/assets/index.a695c3ecd59b.css",
+      "module": "/static/assets/index.d4f1bbe551a8.js",
+      "markup": "/static/assets/index.971e7be9bd09.html",
+      "css": "/static/assets/index.48a03429e8ed.css",
       "title": "JT 灵感工作台"
     },
     "/realism": {
       "module": "/static/assets/realism.16b11962c758.js",
       "markup": "/static/assets/realism.941f432e4581.html",
-      "css": "/static/assets/realism.28600bd3fbe3.css",
+      "css": "/static/assets/realism.a4644dde82a0.css",
       "title": "图片编辑 · JT 灵感工作台"
     },
     "/video": {
       "module": "/static/assets/video.066b9b3190df.js",
       "markup": "/static/assets/video.a5d157143d0b.html",
-      "css": "/static/assets/video.5b760a78b160.css",
+      "css": "/static/assets/video.acdcf0943b24.css",
       "title": "JT 视频工作台"
     }
   },
@@ -38,9 +38,9 @@
     "/static/assets/api.e4581fedd51a.js",
     "/static/assets/app.320c8b6c7af1.css",
     "/static/assets/appearance.4502ac7e3877.js",
-    "/static/assets/index.244d97157e7f.js",
-    "/static/assets/index.a695c3ecd59b.css",
-    "/static/assets/index.e9057f5b222e.html",
+    "/static/assets/index.48a03429e8ed.css",
+    "/static/assets/index.971e7be9bd09.html",
+    "/static/assets/index.d4f1bbe551a8.js",
     "/static/assets/login-scene.659131d536e8.js",
     "/static/assets/main.1e3cca45d737.js",
     "/static/assets/media-actions.0a82ff6d633e.js",
@@ -77,11 +77,12 @@
     "/static/assets/preview.ed7e8d525912.webp",
     "/static/assets/preview.f3423c1c4545.webp",
     "/static/assets/realism.16b11962c758.js",
-    "/static/assets/realism.28600bd3fbe3.css",
     "/static/assets/realism.941f432e4581.html",
+    "/static/assets/realism.a4644dde82a0.css",
     "/static/assets/retired-upload-storage.04c0ee0da954.js",
     "/static/assets/router.41e204aedabd.js",
     "/static/assets/shaders.7ff4fe47bac2.js",
+    "/static/assets/style-_stocking_presets.7de38ba09851.json",
     "/static/assets/style-cold.7d8cd6a17976.json",
     "/static/assets/style-graphic.30d68a25bc5b.json",
     "/static/assets/style-hanmanga.25dc730fb97a.json",
@@ -96,8 +97,8 @@
     "/static/assets/three-core.9edde002b066.js",
     "/static/assets/three-module.71e909ad3fc6.js",
     "/static/assets/video.066b9b3190df.js",
-    "/static/assets/video.5b760a78b160.css",
     "/static/assets/video.a5d157143d0b.html",
+    "/static/assets/video.acdcf0943b24.css",
     "/static/assets/workbench.f3dbbfb611a2.js"
   ]
 }

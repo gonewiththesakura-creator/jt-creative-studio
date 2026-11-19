@@ -320,5 +320,28 @@
     "thumb_psnr_db": 31.79,
     "full_lossless": true,
     "thumb_quality": 90
+  },
+  {
+    "output": "realism-anime-stocking.webp",
+    "original_size": [
+      1208,
+      1808
+    ],
+    "preview_size": [
+      1208,
+      1808
+    ],
+    "bytes": 193050,
+    "sha256": "569258e1d3b5d164a5cea29859b3071873c9cd5223ed248e0ddf37262e3678a5",
+    "thumb_output": "realism-anime-stocking.thumb.webp",
+    "thumb_size": [
+      321,
+      480
+    ],
+    "thumb_bytes": 18592,
+    "thumb_sha256": "7c3b763747f5c96601ce1e0fcdc6b9d7d06bdb704299ad54a28efc0ad69044f1",
+    "thumb_psnr_db": 38.5,
+    "full_lossless": false,
+    "thumb_quality": 78
   }
 ]
