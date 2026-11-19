@@ -56,7 +56,11 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          'rh_failed_task_detail','rh_output_details',
                          # 2026-11-18: built-in prompt presets passed to the browser (name + prompt, at most six) by
                          # tests/test_h3_pose_http and test_video_prompt_presets.
-                         'public_workflow','public_prompt_presets'}
+                         'public_workflow','public_prompt_presets',
+                         # 2026-11-19: V6 anime stocking physical material rendering and creator postprocess
+                         # covered by tests/test_stocking_workflow.py.
+                         'rh_build_stocking_graph','rh_submit_stocking_graph','rh_run_stocking_render',
+                         '_rh_apply_stocking_postprocess','rh_run'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
                         '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES',
@@ -69,7 +73,9 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
             # 2026-11-12: wiring of the showcase administrator callback (tested through HTTP).
             isinstance(n,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr=='showcase_callback' for t in n.targets)) and not (
             # 2026-11-18: graph builder module for the H3 pose workflows.
-            isinstance(n,ast.Import) and [a.name for a in n.names]==['h3_pose_workflow'])]
+            isinstance(n,ast.Import) and [a.name for a in n.names]==['h3_pose_workflow']) and not (
+            # 2026-11-19: graph builder module for V6 stocking material rendering.
+            isinstance(n,ast.Import) and [a.name for a in n.names]==['stocking_workflow'])]
         for node in tree.body:
             if isinstance(node,ast.ClassDef) and node.name=='Handler':
                 node.body=[item for item in node.body if not isinstance(item,ast.FunctionDef) or item.name not in ('do_GET','_send_static','do_POST','_running_job_id')]
@@ -82,8 +88,9 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
     assert len([w for w in candidate['workflows'] if w['id']=='h3_remix_full'])==1
     # 2026-11-18: two added H3 pose workflows (owner: 发布); existing entries stay byte-for-byte.
     assert len([w for w in candidate['workflows'] if w['id'] in ('h3_pose_replace','h3_pose_transfer')])==2
+    assert len([w for w in candidate['workflows'] if w['id']=='anime_stocking_render'])==1
     candidate['workflows']=[w for w in candidate['workflows'] if w['id'] not in ('qwen21_wardrobe','h3_remix_full','h3_reference_optimized',
-                                                                                    'h3_pose_replace','h3_pose_transfer')]
+                                                                                    'h3_pose_replace','h3_pose_transfer','anime_stocking_render')]
     # 2026-10-20 owner decision: h3_edit_n duration capped at 25 s, the only reviewed change to an existing workflow.
     duration=next(w for w in previous['workflows'] if w['id']=='h3_edit_n')['rh_params']['duration']
     assert 'max' not in duration

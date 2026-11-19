@@ -1,15 +1,15 @@
 {
   "pages": {
     "/": {
-      "module": "/static/assets/index.273f448fbe5e.js",
-      "markup": "/static/assets/index.6abf1d55badb.html",
-      "css": "/static/assets/index.c48d12461927.css",
+      "module": "/static/assets/index.244d97157e7f.js",
+      "markup": "/static/assets/index.e9057f5b222e.html",
+      "css": "/static/assets/index.a695c3ecd59b.css",
       "title": "JT 灵感工作台"
     },
     "/realism": {
-      "module": "/static/assets/realism.be84834193c1.js",
+      "module": "/static/assets/realism.16b11962c758.js",
       "markup": "/static/assets/realism.941f432e4581.html",
-      "css": "/static/assets/realism.324a3f833215.css",
+      "css": "/static/assets/realism.28600bd3fbe3.css",
       "title": "图片编辑 · JT 灵感工作台"
     },
     "/video": {
@@ -38,9 +38,9 @@
     "/static/assets/api.e4581fedd51a.js",
     "/static/assets/app.320c8b6c7af1.css",
     "/static/assets/appearance.4502ac7e3877.js",
-    "/static/assets/index.273f448fbe5e.js",
-    "/static/assets/index.6abf1d55badb.html",
-    "/static/assets/index.c48d12461927.css",
+    "/static/assets/index.244d97157e7f.js",
+    "/static/assets/index.a695c3ecd59b.css",
+    "/static/assets/index.e9057f5b222e.html",
     "/static/assets/login-scene.659131d536e8.js",
     "/static/assets/main.1e3cca45d737.js",
     "/static/assets/media-actions.0a82ff6d633e.js",
@@ -54,9 +54,11 @@
     "/static/assets/preview.44210fb33e25.webp",
     "/static/assets/preview.46d999fa4701.webp",
     "/static/assets/preview.49412f4352d2.webp",
+    "/static/assets/preview.569258e1d3b5.webp",
     "/static/assets/preview.68719c8f1d52.webp",
     "/static/assets/preview.6e28f70ac71a.webp",
     "/static/assets/preview.772696a71e6f.webp",
+    "/static/assets/preview.7c3b763747f5.webp",
     "/static/assets/preview.7e08581ad5d0.webp",
     "/static/assets/preview.81ccc47c0967.webp",
     "/static/assets/preview.88594b61ffdc.webp",
@@ -74,9 +76,9 @@
     "/static/assets/preview.de1d1cf19403.webp",
     "/static/assets/preview.ed7e8d525912.webp",
     "/static/assets/preview.f3423c1c4545.webp",
-    "/static/assets/realism.324a3f833215.css",
+    "/static/assets/realism.16b11962c758.js",
+    "/static/assets/realism.28600bd3fbe3.css",
     "/static/assets/realism.941f432e4581.html",
-    "/static/assets/realism.be84834193c1.js",
     "/static/assets/retired-upload-storage.04c0ee0da954.js",
     "/static/assets/router.41e204aedabd.js",
     "/static/assets/shaders.7ff4fe47bac2.js",

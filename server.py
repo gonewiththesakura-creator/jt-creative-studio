@@ -46,6 +46,7 @@ UPLOAD_USAGE_FILE = DATA_DIR / "upload_usage.json"
 # RunningHub API 适配
 RH_BASE = "https://www.runninghub.ai/openapi/v2"
 import h3_pose_workflow
+import stocking_workflow
 RH_KEY = h3_pose_workflow.load_rh_key()  # RUNNINGHUB_API_KEY_FILE first, else RUNNINGHUB_API_KEY
 
 # DreamAPI Images adapter. The browser never sees this key or controls the
@@ -1265,7 +1266,7 @@ def public_workflow(w):
     """Return the browser-visible workflow schema without provider identifiers."""
     def public_controls(rows):
         allowed = {"type", "label", "default", "required", "group", "description", "help",
-                   "placeholder", "max_length", "options", "min", "max", "step", "allow_blank", "depends_on"}
+                   "placeholder", "max_length", "options", "min", "max", "step", "allow_blank", "depends_on", "ui_style"}
         return {key: {name: value for name, value in mapping.items() if name in allowed}
                 for key, mapping in (rows or {}).items()}
     description = str(w.get("desc") or "")
@@ -2711,6 +2712,9 @@ def rh_run(job, jobdir, w):
             images = _rh_results_to_images(results, task_id)
             if not images:
                 raise RuntimeError("RH SUCCESS but no downloadable result URL was returned")
+            stocking_preset = str(job.get("stocking_preset") or "off").strip()
+            if stocking_preset and stocking_preset != "off" and stocking_preset in stocking_workflow.STOCKING_PRESETS:
+                images = _rh_apply_stocking_postprocess(job, images, stocking_preset)
             job["images"] = images
             job["download_started"] = None
             job["download_finished"] = time.time()
@@ -3576,6 +3580,114 @@ def rh_submit_h3_pose(job, w):
     raise ProviderStateUncertain('RH submission returned no task id')
 
 
+def rh_build_stocking_graph(job, w):
+    """Server-owned V6 stocking physical material render graph for /realism."""
+    media, params = normalize_rh_workflow_inputs(w, job.get("provider_media") or {}, job.get("params") or {})
+    seed = int(params.get("seed", -1))
+    if seed < 0:
+        identity = str(job.get("id") or job.get("client_request_id") or "offline-preview")
+        digest = hmac.new(SESSION_SECRET, ("stocking-seed:" + identity).encode(), hashlib.sha256).digest()
+        seed = int.from_bytes(digest[:8], "big") % (2**53)
+    return stocking_workflow.build_graph(
+        media["source_image"],
+        preset_id=str(params.get("stocking_preset") or "auto_preserve"),
+        user_prompt=str(params.get("prompt") or ""),
+        protect_face=bool(params.get("protect_face", True)),
+        denoise_level=str(params.get("denoise_level") or "standard"),
+        seed=seed,
+        filename_prefix="JT_V6_Stocking",
+    )
+
+
+def rh_submit_stocking_graph(job, w, graph):
+    """Submit server-built stocking graph to RunningHub once without auto-retrying."""
+    wf_id = w.get("rh_workflow_id") or stocking_workflow.CARRIER_WORKFLOW_ID
+    body = {
+        "apiKey": RH_KEY,
+        "workflowId": wf_id,
+        "workflow": json.dumps(graph, ensure_ascii=False),
+        "nodeInfoList": [],
+        "addMetadata": False,
+        "usePersonalQueue": False,
+        "instanceType": "default",
+    }
+    req = urllib.request.Request(
+        "https://www.runninghub.ai/task/openapi/create",
+        data=json.dumps(body).encode(),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + RH_KEY},
+        method="POST",
+    )
+    try:
+        result = _provider_json_request(req, timeout=RH_TIMEOUT_SUBMIT)
+    except Exception as error:
+        raise RuntimeError("RH submit outcome unknown after transport failure; not retried to avoid duplicate charge") from error
+    task_id = (result.get("data") or {}).get("taskId") if isinstance(result.get("data"), dict) else None
+    if result.get("code") == 0 and task_id:
+        return str(task_id)
+    if task_id:
+        persist_provider_task(job, str(task_id))
+        raise ProviderStateUncertain("RH submission returned a task id with an unconfirmed state")
+    if result.get("code") not in (None, 0):
+        raise ProviderTaskFailed("RH submission rejected: code=" + str(result.get("code")))
+    raise ProviderStateUncertain("RH submission returned no task id")
+
+
+def rh_run_stocking_render(job, w):
+    """Run V6 stocking physical material render workflow for /realism."""
+    job["submit_started"] = time.time()
+    job["provider_status"] = "SUBMITTING"
+    graph = rh_build_stocking_graph(job, w)
+    task_id = rh_submit_stocking_graph(job, w, graph)
+    persist_provider_task(job, task_id)
+    job["progress_pct"] = 5
+    results = _rh_wait_task(job, task_id, time.time() + 1800, 12, 88)
+    job["provider_finished"] = time.time()
+    job["provider_status"] = "DONE"
+    job["progress_pct"] = 100
+    images = _rh_results_to_images(results, task_id, result_labels=w.get("rh_result_labels"))
+    if not images:
+        raise RuntimeError("RH SUCCESS but no downloadable result URL was returned")
+    job["images"] = images
+    job["download_finished"] = time.time()
+    return images
+
+
+def _rh_apply_stocking_postprocess(job, base_images, preset_id):
+    """Creator postprocess: download stage-1 image(s), upload to RH, and apply V6 stocking material graph."""
+    w_carrier = {"rh_workflow_id": stocking_workflow.CARRIER_WORKFLOW_ID}
+    enhanced = []
+    base_seed = int(job.get("seed") or 42)
+    for idx, im in enumerate(base_images):
+        url = im.get("url")
+        if not url:
+            continue
+        job["provider_status"] = f"丝袜物理材质精修 ({idx + 1}/{len(base_images)})"
+        with _lock_jobs:
+            save_jobs()
+        req = urllib.request.Request(url, headers={"User-Agent": "JT-Studio/1.0"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw_bytes = resp.read()
+        uploaded_name = rh_upload_file(raw_bytes, f"creator_stage1_{job['id']}_{idx}.png", ctype="image/png")
+        graph = stocking_workflow.build_graph(
+            uploaded_name,
+            preset_id=preset_id,
+            user_prompt="",
+            protect_face=True,
+            denoise_level="standard",
+            seed=base_seed + idx * 17,
+            filename_prefix=f"JT_Creator_Stocking_{idx}",
+        )
+        task_id = rh_submit_stocking_graph(job, w_carrier, graph)
+        persist_provider_task(job, task_id)
+        results = _rh_wait_task(job, task_id, time.time() + 1200, 50, 48)
+        refined_imgs = _rh_results_to_images(results, task_id)
+        enhanced.extend(refined_imgs or [im])
+    if enhanced:
+        job["provider_status"] = "DONE"
+        job["progress_pct"] = 100
+    return enhanced or base_images
+
+
 def rh_run_h3_pose(job, w):
     """H3 pose replace/transfer: submit server graph -> poll -> result URLs (+ billing via rh_query)."""
     job["submit_started"] = time.time()
@@ -4166,6 +4278,8 @@ def run_job(job):
                 rh_run_h3_pose(job, w)
             elif w.get("kind") == "video":
                 rh_run_video(job, w)
+            elif w.get("kind") == "rh_workflow" and w.get("stocking_render"):
+                rh_run_stocking_render(job, w)
             elif w.get("kind") == "rh_workflow":
                 rh_run_generic(job, w)
             else:
@@ -6128,6 +6242,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 preset = resolve_style_preset(style_id, style_variant)
             except ValueError as error:
                 return self._send(400, json.dumps({"error": str(error)}).encode())
+            stocking_preset = str(body.get("stocking_preset") or "off").strip()
+            if stocking_preset != "off" and stocking_preset not in stocking_workflow.STOCKING_PRESETS:
+                return self._send(400, b'{"error":"unknown stocking_preset"}')
+            if generation_backend != "cloud":
+                stocking_preset = "off"
             # Staged sketch painting was retired. Old clients may still send a
             # saved sequence value, but every new task executes exactly once.
             sequence_mode = "off"
@@ -6145,6 +6264,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "seed": seed if seed_mode == "fixed" else "random",
                 "seed_mode": seed_mode, "style_id": style_id,
                 "style_variant": preset["id"], "mode": mode,
+                "stocking_preset": stocking_preset,
                 "api_model": api_model if generation_backend == "api" else None,
                 "api_quality": api_quality if generation_backend == "api" else None,
                 "api_fit": api_fit if generation_backend == "api" else None,
@@ -6181,6 +6301,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "provider_finished": None, "download_started": None,
                    "download_finished": None, "style_id": style_id,
                    "style_variant": preset["id"], "mode": mode,
+                   "stocking_preset": stocking_preset,
                    "sequence_mode": sequence_mode, "generation_backend": generation_backend,
                    "client_request_id": client_request_id,
                    "request_session_hash": session_hash,

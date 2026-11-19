@@ -1007,6 +1007,110 @@
    "ref": "按页面字段上传图片；文生图工作流无需图片"
   },
   {
+   "id": "anime_stocking_render",
+   "name": "二次元丝袜物理材质精修（V6 多档质感）",
+   "desc": "上传任意二次元插画，保留动漫五官与柔和暗调光影，将腿部丝袜升级为物理级微米编织颗粒与透肤次表面散射。支持「自动识别原丝袜精细化」及 5 种 D 数/配色一键切换。",
+   "kind": "rh_workflow",
+   "backend": "runninghub",
+   "section": "二次元材质精修",
+   "rh_workflow_id": "1904136902449209346",
+   "stocking_render": true,
+   "speed": "云端约 1.5 分钟/次（Z-Image + Realskin + AdaIN + 动漫锁脸）",
+   "ref": "必传 1 张二次元原图",
+   "rh_media": {
+    "source_image": {
+     "node": "8",
+     "field": "image",
+     "type": "image",
+     "label": "二次元原图",
+     "required": true,
+     "group": "common"
+    }
+   },
+   "rh_params": {
+    "stocking_preset": {
+     "label": "丝袜材质与 D 数方案",
+     "type": "select",
+     "ui_style": "chips",
+     "default": "auto_preserve",
+     "required": true,
+     "group": "common",
+     "description": "选「自动识别原丝袜·精细化」将保留原图丝袜颜色与款式，仅做微米级编织纹理增强；其余选项可直接替换材质与 D 数。",
+     "options": [
+      {
+       "value": "auto_preserve",
+       "label": "自动识别原丝袜·精细化"
+      },
+      {
+       "value": "5d_mocha_nude",
+       "label": "5D 液态肉丝"
+      },
+      {
+       "value": "15d_milk_white",
+       "label": "15D 奶白包芯丝"
+      },
+      {
+       "value": "15d_aurora_black",
+       "label": "15D 极光黑丝"
+      },
+      {
+       "value": "25d_ash_gray",
+       "label": "25D 烟灰珠光"
+      },
+      {
+       "value": "50d_velvet_black",
+       "label": "50D 天鹅绒黑"
+      }
+     ]
+    },
+    "denoise_level": {
+     "label": "质感重塑力度",
+     "type": "select",
+     "ui_style": "chips",
+     "default": "standard",
+     "group": "common",
+     "options": [
+      {
+       "value": "light",
+       "label": "轻度微调 (保留原图细节)"
+      },
+      {
+       "value": "standard",
+       "label": "标准精细 (推荐)"
+      },
+      {
+       "value": "deep",
+       "label": "深度重塑 (强烈质感)"
+      }
+     ]
+    },
+    "protect_face": {
+     "label": "动漫五官保护锁（FaceDetailer）",
+     "type": "boolean",
+     "default": true,
+     "group": "common",
+     "description": "自动识别并重绘动漫角色脸部，100% 保留纯正二次元画风，防止五官写实化。"
+    },
+    "prompt": {
+     "label": "额外补充要求（可选）",
+     "type": "textarea",
+     "default": "",
+     "group": "advanced",
+     "placeholder": "例如：保留原图紫色渐变袜边、增强脚踝褶皱高光…",
+     "max_length": 2000
+    },
+    "seed": {
+     "label": "随机种子（-1 为随机）",
+     "type": "int",
+     "default": -1,
+     "min": -1,
+     "max": 9007199254740991,
+     "group": "advanced"
+    }
+   },
+   "params_defaults": {}
+  },
+  {
    "id": "scail2_plus",
    "name": "SCAIL2 Plus · 长视频人物替换/动作迁移",
    "kind": "video",
