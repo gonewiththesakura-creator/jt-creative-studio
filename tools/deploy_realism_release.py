@@ -2807,6 +2807,65 @@ def reviewed_stocking_render_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_H3_POSE_V2_COMMIT = "4c6acdbacacedf5931dd532cd80a69110b657f9a"
+REVIEWED_H3_POSE_V2_RUNTIME_SHA256 = "e4e41778f6d5e04e564fd2e726947be6a2dfcaa2685f9a88a715594511caf6ae"
+REVIEWED_H3_POSE_V2_FRONTEND_SHA256 = "0ed683b623fb39838294fd32a353817108f42aa74d69410d48efffdfba5d26af"
+REVIEWED_H3_POSE_V2_RELEASE_PATHS_SHA256 = "716b4256d332dcf440d4fd030c9815d62e0875a627397caf27c4c5c188b0d687"
+
+
+def reviewed_h3_pose_v2_patch(tested_commit, current_head):
+    """Accept only the reviewed 4c6acdb payload (owner: "同意登记并发布", 2026-11-19).
+
+    4c6acdb (338b0e0 cherry-picked onto the live V6 f2501d8) merges the two H3
+    entries into one h3_pose workflow (old h3_pose_replace/h3_pose_transfer kept
+    hidden for history and draft migration):
+      - server.py: describe-first two-stage run (Qwen3-VL description task, then
+        the six-section prompt; a failed/uncertain description never submits the
+        video), staged billing (describe + video summed by rh_total_h3_billing),
+        pinned-public-address 64 KB/30 s description download, restart handling;
+      - h3_pose_workflow.py: describe graph, compose_prompt, pose lock end 0.6;
+      - config.json: h3_pose with six short hint presets (owner: "加 6 条短预设");
+      - rebuilt video/realism bundles (shared video_business.js).
+    The V6 stocking code and the DreamAPI path are unchanged; this is an exact
+    offline-review exception, not a new DreamAPI canary result.
+
+    Same structure as reviewed_stocking_render_patch: pin the complete deployed
+    path set (227) plus runtime/frontend fingerprints, require every deployed
+    byte to equal 4c6acdb, and allow only review, test and documentation follow-ups.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_H3_POSE_V2_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_H3_POSE_V2_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_H3_POSE_V2_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_H3_POSE_V2_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_H3_POSE_V2_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_H3_POSE_V2_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2841,7 +2900,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_studio_image_retry_patch(commit, current_head)
                                 or reviewed_rh_h3_pose_patch(commit, current_head)
                                 or reviewed_prompt_presets_patch(commit, current_head)
-                                or reviewed_stocking_render_patch(commit, current_head))
+                                or reviewed_stocking_render_patch(commit, current_head)
+                                or reviewed_h3_pose_v2_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2872,6 +2932,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_rh_h3_pose_patch(commit, current_head)
                           or reviewed_prompt_presets_patch(commit, current_head)
                           or reviewed_stocking_render_patch(commit, current_head)
+                          or reviewed_h3_pose_v2_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
