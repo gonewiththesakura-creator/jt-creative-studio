@@ -1499,15 +1499,18 @@ PRE_STOCKING_EXTRA_PATHS = (
     'static/previews/realism-anime-stocking.thumb.webp',
     'static/assets/preview.569258e1d3b5.webp',
     'static/assets/preview.7c3b763747f5.webp',
+    'static/assets/style-_stocking_presets.7de38ba09851.json',
 )
 
-# 3cc1527 rebuilt index/realism bundles for V6 stocking material chips (new name: earlier name).
+# 9b7d1b5 rebuilt bundles for V6 stocking material chips (new name: earlier name).
 STOCKING_RENDER_ASSET_RENAMES = {
-    'static/assets/index.244d97157e7f.js': 'static/assets/index.273f448fbe5e.js',
-    'static/assets/index.a695c3ecd59b.css': 'static/assets/index.c48d12461927.css',
-    'static/assets/index.e9057f5b222e.html': 'static/assets/index.6abf1d55badb.html',
+    'static/assets/index.d4f1bbe551a8.js': 'static/assets/index.273f448fbe5e.js',
+    'static/assets/index.48a03429e8ed.css': 'static/assets/index.c48d12461927.css',
+    'static/assets/index.971e7be9bd09.html': 'static/assets/index.6abf1d55badb.html',
     'static/assets/realism.16b11962c758.js': 'static/assets/realism.be84834193c1.js',
-    'static/assets/realism.28600bd3fbe3.css': 'static/assets/realism.324a3f833215.css',
+    'static/assets/realism.a4644dde82a0.css': 'static/assets/realism.324a3f833215.css',
+    'static/assets/video.acdcf0943b24.css': 'static/assets/video.5b760a78b160.css',
+    'static/style-configs.9cd677f14e97.json': 'static/style-configs.1701e5988310.json',
 }
 
 # 3764ebb rebuilt the video/realism bundles for built-in prompt presets (new name: earlier name).
@@ -1952,20 +1955,20 @@ def test_prompt_presets_exception_rejects_payload_drift(monkeypatch, changed_pay
     assert not module.reviewed_prompt_presets_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, PROMPT_PRESETS_HEAD)
 
 
-STOCKING_RENDER_HEAD = '3cc1527515d107199a018ed9754cf4a0ae1fc644'
+STOCKING_RENDER_HEAD = '9b7d1b53e4c3cbcd65d691609ad3bbe1b1bc6b5a'
 
 
 def test_stocking_render_exception_accepts_the_exact_reviewed_payload():
     module = load_module()
     assert module.REVIEWED_STOCKING_RENDER_COMMIT == STOCKING_RENDER_HEAD
     assert module.REVIEWED_STOCKING_RENDER_RUNTIME_SHA256 == (
-        'd27f525f6a58ade796422906b1161dc37bed04655da8352b17a810306c1469eb')
+        '991bc55f8df3a1a778ab437d7663de167d9a3f7613fc8aea4673def74624c0f8')
     assert module.REVIEWED_STOCKING_RENDER_FRONTEND_SHA256 == (
-        'da36aed99fa1c10f120e52831ba41d6e24c7c7be54043ccb913d459248676700')
+        '3ad2266c3edf58c47a2adc343fdfb2e4ad7780803eeff70432231581edb9c744')
     assert set(STOCKING_RENDER_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_RENDER_RELEASE_PATHS_SHA256 == (
-        'fccd6e4ae79a906cf580cc418605afb325689cc95638535c3bce62c26a07e837')
+        'f82bc26570e87178de2b8d86060aa35f3dc2a9ea9a7627b48f659f49b9e072f6')
     assert module.reviewed_stocking_render_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_RENDER_HEAD)
     assert not module.reviewed_stocking_render_patch('unreviewed-canary', STOCKING_RENDER_HEAD)
 
