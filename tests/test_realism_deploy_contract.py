@@ -1531,9 +1531,27 @@ STOCKING_SPB_FIX_ASSET_RENAMES = {
 }
 
 
+STOCKING_PREVIEW_COMPARE_ASSET_RENAMES = {
+    'static/assets/accretion-layout.3d851109b1bb.js': 'static/assets/accretion-layout.c480da51d1a8.js',
+    'static/assets/index.75aaea3eddae.css': 'static/assets/index.1e4168065951.css',
+    'static/assets/main.f7b6647e226a.js': 'static/assets/main.1e3cca45d737.js',
+    'static/assets/realism.f1723abd1ad8.css': 'static/assets/realism.90bae83f95e1.css',
+    'static/assets/video.46d185e71276.css': 'static/assets/video.9f06c631d109.css',
+}
+
+
+def pre_stocking_preview_compare_paths(module):
+    """Candidates before fc96ada changed the preview and comparison assets."""
+    return tuple(STOCKING_PREVIEW_COMPARE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_stocking_spb_fix_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_stocking_preview_compare_paths(module))
+
+
 def pre_stocking_spb_fix_paths(module):
     """Candidates before 049d6db shipped the creator bundle under its new name."""
-    return tuple(STOCKING_SPB_FIX_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(STOCKING_SPB_FIX_ASSET_RENAMES.get(path, path) for path in pre_stocking_preview_compare_paths(module))
 
 
 def use_h3_pose_v2_paths(monkeypatch, module):
@@ -2107,6 +2125,7 @@ STOCKING_SPB_FIX_HEAD = 'dea675f83875b12ed95cc87c95d0e61af02e29f8'
 
 def test_stocking_spb_fix_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_stocking_spb_fix_paths(monkeypatch, module)
     assert module.REVIEWED_STOCKING_SPB_FIX_COMMIT == STOCKING_SPB_FIX_HEAD
     assert module.REVIEWED_STOCKING_SPB_FIX_RUNTIME_SHA256 == (
         '98b2ad7ff7dbf18b6514c3e09a81b2bb9707558715eb08438263e2791dce7385')
@@ -2123,8 +2142,9 @@ def test_stocking_spb_fix_exception_accepts_the_exact_reviewed_payload(monkeypat
 @pytest.mark.parametrize('current', [H3_POSE_V2_HEAD,
                                      STOCKING_RENDER_HEAD,
                                      '049d6db', 'HEAD', 'A' * 40, None])
-def test_stocking_spb_fix_exception_rejects_other_commits(current):
+def test_stocking_spb_fix_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_stocking_spb_fix_paths(monkeypatch, module)
     assert not module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
@@ -2138,6 +2158,7 @@ def test_stocking_spb_fix_and_h3_pose_v2_exceptions_do_not_accept_each_other(mon
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_stocking_spb_fix_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_stocking_spb_fix_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2151,5 +2172,50 @@ def test_stocking_spb_fix_exception_rejects_payload_drift(monkeypatch, changed_p
 
 def test_stocking_spb_fix_exception_rejects_a_changed_release_path_set(monkeypatch):
     module = load_module()
-    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    paths = pre_stocking_preview_compare_paths(module)
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*paths, 'static/assets/extra.js'))
     assert not module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)
+
+
+STOCKING_PREVIEW_COMPARE_HEAD = 'fc96adad7d9d07a2fc96da43655f2f09ad111438'
+
+
+def test_stocking_preview_compare_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_STOCKING_PREVIEW_COMPARE_COMMIT == STOCKING_PREVIEW_COMPARE_HEAD
+    assert module.REVIEWED_STOCKING_PREVIEW_COMPARE_RUNTIME_SHA256 == (
+        '93de16d28098eca71206ae3c5eebe706e1d8da02920c4c536c3ea743d441cf0d')
+    assert module.REVIEWED_STOCKING_PREVIEW_COMPARE_FRONTEND_SHA256 == (
+        '0a1a02b98413c7a1ce798f9a872358f8268b75b3e25a139f2a7e4cb4b6289bee')
+    assert set(STOCKING_PREVIEW_COMPARE_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STOCKING_PREVIEW_COMPARE_RELEASE_PATHS_SHA256 == (
+        'd5117b894e46ede98f6de75f74a01d756db86fe110fde1475d29639f35855486')
+    assert module.reviewed_stocking_preview_compare_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_PREVIEW_COMPARE_HEAD)
+    assert not module.reviewed_stocking_preview_compare_patch('unreviewed-canary', STOCKING_PREVIEW_COMPARE_HEAD)
+
+
+@pytest.mark.parametrize('current', [STOCKING_SPB_FIX_HEAD, 'fc96ada', 'HEAD', 'A' * 40, None])
+def test_stocking_preview_compare_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_stocking_preview_compare_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_stocking_preview_compare_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_stocking_preview_compare_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_PREVIEW_COMPARE_HEAD)
+
+
+def test_stocking_preview_compare_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_stocking_preview_compare_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_PREVIEW_COMPARE_HEAD)
