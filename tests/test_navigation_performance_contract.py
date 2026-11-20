@@ -23,7 +23,9 @@ CREATOR_BUDGET=455_000
 # stylesheet rules that the creator route also downloads; it measures 39,981. Budget 37,000 -> 40,500.
 # 2026-11-11 (later): creator library cards/paging, sidebar library badges and the lit library entry measure
 # 40,791. Budget 40,500 -> 41,500.
-SHELL_CREATOR_GZIP_BUDGET=41_500
+# 2026-11-20: owner approved (~0.5 KB) a drag-to-compare 原图/精修 picture for stocking-refined creator results;
+# its shared stylesheet rules bring the route to 41,638. Budget 41,500 -> 42,000.
+SHELL_CREATOR_GZIP_BUDGET=42_000
 MANIFEST=json.loads((ROOT/"static"/"app-manifest.json").read_text(encoding="utf8"))
 SHELL_CREATOR_GZIP=sum(len(gzip.compress((ROOT/path.lstrip('/')).read_bytes().replace(b'\r\n',b'\n'),6,mtime=0))
                        for path in MANIFEST['pages']['/'].values() if path.startswith('/static/'))

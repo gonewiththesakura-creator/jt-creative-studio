@@ -1421,6 +1421,92 @@ def remote_output_is_image(item):
             or pathlib.PurePosixPath(filename or url_path).suffix.lower().lstrip('.') in extensions)
 
 
+# 2026-11-20: a preview used to download its original inside the HTTP request
+# with a 25 s cap. From the Hong Kong server a 5-8 MB RunningHub PNG can take
+# longer, so every retry started again from zero and new results (V6 stocking
+# outputs are 7.5-8.1 MB) never reached the cache: the gallery stayed blank.
+# One background download per preview now outlives the request; requests wait
+# briefly and answer 503 (the gallery retries) until the cache is filled.
+PREVIEW_SOURCE_TIMEOUT = 180
+PREVIEW_REQUEST_WAIT = 15
+PREVIEW_FETCH_LIMIT = 4
+PREVIEW_OWNER_PENDING_LIMIT = 8
+_preview_fetch_lock = threading.Lock()
+_preview_fetches = {}
+_preview_fetch_slots = threading.BoundedSemaphore(PREVIEW_FETCH_LIMIT)
+
+
+class _PreviewFetch:
+    __slots__ = ('owner', 'done', 'result', 'error')
+
+    def __init__(self, owner):
+        self.owner = owner
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+
+
+def _download_preview_source(item, max_bytes):
+    suffix = pathlib.PurePosixPath(str(item.get('file') or urllib.parse.urlsplit(item['url']).path)).suffix.lower()
+    suffix = suffix if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'} else '.png'
+    descriptor, name = tempfile.mkstemp(prefix='source-', suffix=suffix, dir=_result_image_cache.root)
+    os.close(descriptor)
+    source = pathlib.Path(name)
+    try:
+        download_media(item['url'], source, timeout=PREVIEW_SOURCE_TIMEOUT, max_bytes=max_bytes)
+        return source.read_bytes()
+    finally:
+        source.unlink(missing_ok=True)
+
+
+def start_remote_preview(owner, job_id, index, item):
+    """Start, or join, the single background download behind one preview.
+
+    The caller has already checked ownership. Returns None when this owner
+    already has too many previews pending (the caller answers 503)."""
+    item = dict(item)
+    key = (owner, job_id, index, item['url'])
+    with _preview_fetch_lock:
+        fetch = _preview_fetches.get(key)
+        if fetch is not None:
+            return fetch
+        if sum(1 for pending in _preview_fetches.values() if pending.owner == owner) >= PREVIEW_OWNER_PENDING_LIMIT:
+            return None
+        fetch = _preview_fetches[key] = _PreviewFetch(owner)
+
+    def run():
+        started = time.monotonic()
+        try:
+            with _preview_fetch_slots:
+                fetch.result = _result_image_cache.get_or_create(
+                    owner, job_id, index, item['url'], lambda max_bytes: _download_preview_source(item, max_bytes))
+            print(f'PREVIEW_SOURCE_OK job={job_id} index={index} seconds={time.monotonic() - started:.1f}', flush=True)
+        except BaseException as error:
+            fetch.error = error
+            print(f'PREVIEW_SOURCE_FAILED job={job_id} index={index} seconds={time.monotonic() - started:.1f} '
+                  f'error={type(error).__name__}', flush=True)
+        finally:
+            with _preview_fetch_lock:
+                if _preview_fetches.get(key) is fetch:
+                    del _preview_fetches[key]
+            fetch.done.set()
+
+    threading.Thread(target=run, name='preview-source', daemon=True).start()
+    return fetch
+
+
+def prewarm_remote_previews(job, items=None):
+    """Start preview downloads when a result is saved, before anyone opens it.
+
+    items: (final index, image) pairs known before job["images"] is replaced."""
+    owner = str(job.get('request_session_hash') or '')
+    if not (_membership.enabled and owner and job.get('id')):
+        return
+    for index, item in (items if items is not None else enumerate(job.get('images') or [])):
+        if item.get('remote') and item.get('url') and remote_output_is_image(item):
+            start_remote_preview(owner, job['id'], index, item)
+
+
 def public_job_images(job):
     images = job.get('images') or []
     if not _membership.enabled:
@@ -1428,7 +1514,8 @@ def public_job_images(job):
     result = []
     for index, source in enumerate(images):
         item = {key: value for key, value in source.items()
-                if key in ('url', 'preview_url', 'file', 'file_type', 'remote', 'size', 'stage_id', 'stage_label', 'archive_status')}
+                if key in ('url', 'preview_url', 'file', 'file_type', 'remote', 'size', 'stage_id', 'stage_label',
+                           'archive_status', 'compare_with')}
         if source.get('remote'):
             item['url'] = f"/api/result-media/{job['id']}/{index}"
             # Remote images use small authenticated derivatives for gallery
@@ -2738,6 +2825,7 @@ def rh_run(job, jobdir, w):
             if stocking_preset and stocking_preset != "off" and stocking_preset in stocking_workflow.STOCKING_PRESETS:
                 images = _rh_apply_stocking_postprocess(job, images, stocking_preset)
             job["images"] = images
+            prewarm_remote_previews(job)
             job["download_started"] = None
             job["download_finished"] = time.time()
             return images
@@ -3686,40 +3774,112 @@ def rh_run_stocking_render(job, w):
     return images
 
 
+STOCKING_FALLBACK_LABEL = "原图（丝袜精修未完成）"
+
+
+def _rh_billing_snapshot(job):
+    unit = job.get("rh_billing_unit")
+    field = "rh_points" if unit == "POINT" else "rh_coins"
+    return unit, normalize_rh_amount(job.get(field))
+
+
 def _rh_apply_stocking_postprocess(job, base_images, preset_id):
-    """Creator postprocess: download stage-1 image(s), upload to RH, and apply V6 stocking material graph."""
+    """Creator postprocess: refine each stage-1 image with the V6 stocking graph.
+
+    The stage-1 task id stays in rh_task_id (restart recovery re-reads it) and
+    each refinement task is recorded in stocking_task_ids. The shown charge is
+    stage 1 plus every refinement. Each result is a pair, 精修 then 原图, linked
+    by compare_with; a refinement that fails or cannot be confirmed keeps only
+    its stage-1 image, so a paid first stage is never lost."""
+    from decimal import Decimal
     w_carrier = {"rh_workflow_id": stocking_workflow.CARRIER_WORKFLOW_ID}
-    enhanced = []
     base_seed = int(job.get("seed") or 42)
+    total = max(1, len(base_images))
+    stage1_task, stage1_started = job.get("rh_task_id"), job.get("provider_started")
+    billing_fields = ("rh_billing_unit", "rh_points", "rh_coins")
+    stage1_billing = {field: job[field] for field in billing_fields if field in job}
+    charges = []
+    task_ids = job.setdefault("stocking_task_ids", [])
+    enhanced = []
+    try:
+        _rh_stocking_refine_each(job, base_images, preset_id, w_carrier, base_seed, total,
+                                 stage1_task, stage1_started, charges, task_ids, enhanced)
+    finally:
+        # Shown charge: stage 1 plus every confirmed refinement in the same unit;
+        # when any amount or unit is unknown, the stage-1 record is kept as it was.
+        for field in billing_fields:
+            job.pop(field, None)
+        job.update(stage1_billing)
+        unit, amount = _rh_billing_snapshot(job)
+        if unit and amount is not None and charges and all(u == unit and a is not None for u, a in charges):
+            job["rh_points" if unit == "POINT" else "rh_coins"] = format(
+                Decimal(amount) + sum(Decimal(a) for _, a in charges), "f")
+        job["stocking_charges"] = [[u, a] for u, a in charges]
+    job["provider_status"] = "DONE"
+    job["progress_pct"] = 100
+    return enhanced or base_images
+
+
+def _rh_stocking_refine_each(job, base_images, preset_id, w_carrier, base_seed, total,
+                             stage1_task, stage1_started, charges, task_ids, enhanced):
     for idx, im in enumerate(base_images):
         url = im.get("url")
         if not url:
+            enhanced.append(im)
             continue
         job["provider_status"] = f"丝袜物理材质精修 ({idx + 1}/{len(base_images)})"
         with _lock_jobs:
             save_jobs()
-        req = urllib.request.Request(url, headers={"User-Agent": "JT-Studio/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            raw_bytes = resp.read()
-        uploaded_name = rh_upload_file(raw_bytes, f"creator_stage1_{job['id']}_{idx}.png", ctype="image/png")
-        graph = stocking_workflow.build_graph(
-            uploaded_name,
-            preset_id=preset_id,
-            user_prompt="",
-            protect_face=True,
-            denoise_level="standard",
-            seed=base_seed + idx * 17,
-            filename_prefix=f"JT_Creator_Stocking_{idx}",
-        )
-        task_id = rh_submit_stocking_graph(job, w_carrier, graph)
-        persist_provider_task(job, task_id)
-        results = _rh_wait_task(job, task_id, time.time() + 1200, 50, 48)
-        refined_imgs = _rh_results_to_images(results, task_id)
-        enhanced.extend(refined_imgs or [im])
-    if enhanced:
-        job["provider_status"] = "DONE"
-        job["progress_pct"] = 100
-    return enhanced or base_images
+        prefix = f"JT_Creator_Stocking_{idx}"
+        charged = False
+        try:
+            for field in ("rh_billing_unit", "rh_points", "rh_coins"):
+                job.pop(field, None)  # so only this task's own charge can be read afterwards
+            req = urllib.request.Request(url, headers={"User-Agent": "JT-Studio/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw_bytes = resp.read()
+            uploaded_name = rh_upload_file(raw_bytes, f"creator_stage1_{job['id']}_{idx}.png", ctype="image/png")
+            graph = stocking_workflow.build_graph(
+                uploaded_name,
+                preset_id=preset_id,
+                user_prompt="",
+                protect_face=True,
+                denoise_level="standard",
+                seed=base_seed + idx * 17,
+                filename_prefix=prefix,
+            )
+            task_id = rh_submit_stocking_graph(job, w_carrier, graph)
+            task_ids.append(str(task_id))
+            with _lock_jobs:
+                save_jobs()
+            results = _rh_wait_task(job, task_id, time.time() + 1200,
+                                    50 + 48 * idx / total, 48 / total)
+            charges.append(_rh_billing_snapshot(job))
+            charged = True
+            refined = _rh_results_to_images(results, task_id)
+            # Only the SaveImage output; never an intermediate preview node.
+            final = [row for row in refined if str(row.get("file") or "").startswith(prefix)] or refined
+            if not final:
+                raise RuntimeError("stocking task returned no image")
+            # Owner request 2026-11-20: keep both, refined first, each pointing at the other
+            # so the gallery can show one drag-to-compare picture per pair.
+            at = len(enhanced)
+            enhanced.append(dict(final[0], stage_id="stocking_refined", stage_label="精修", compare_with=at + 1))
+            enhanced.append(dict(im, stage_id="stocking_original", stage_label="原图", compare_with=at))
+            # Later pairs take minutes each: prepare this pair's previews now.
+            prewarm_remote_previews(job, [(at, enhanced[at]), (at + 1, enhanced[at + 1])])
+        except ProviderTaskCancelled:
+            raise
+        except Exception as error:
+            if not charged and job.get("rh_billing_unit"):
+                charges.append(_rh_billing_snapshot(job))  # e.g. a task that failed after being billed
+            if job.get("rh_task_id") not in (None, stage1_task) and str(job["rh_task_id"]) not in task_ids:
+                task_ids.append(str(job["rh_task_id"]))  # an ambiguous submit checkpointed its id there
+            print(f"STOCKING_REFINE_FALLBACK job={job.get('id')} index={idx} error={type(error).__name__}: "
+                  f"{str(error)[:200]}", flush=True)
+            enhanced.append(dict(im, stage_id="stocking_original", stage_label=STOCKING_FALLBACK_LABEL))
+        finally:
+            job["rh_task_id"], job["provider_started"] = stage1_task, stage1_started
 
 
 def rh_total_h3_billing(job, unit='POINT'):
@@ -5479,18 +5639,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 lease = acquire_media_slot(self)
                 if lease is None:
                     return self._send(503, b'{"error":"media capacity busy"}', headers={'Retry-After': '2'})
-                def fetch_source(max_bytes):
-                    suffix = pathlib.PurePosixPath(str(item.get('file') or urllib.parse.urlsplit(item['url']).path)).suffix.lower()
-                    suffix = suffix if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'} else '.png'
-                    descriptor, name = tempfile.mkstemp(prefix='source-', suffix=suffix, dir=_result_image_cache.root)
-                    os.close(descriptor)
-                    source = pathlib.Path(name)
-                    try:
-                        download_media(item['url'], source, timeout=25, max_bytes=max_bytes)
-                        return source.read_bytes()
-                    finally:
-                        source.unlink(missing_ok=True)
-                data = _result_image_cache.get_or_create(owner, jobid, idx, item['url'], fetch_source)[size]
+                fetch = start_remote_preview(owner, jobid, idx, item)
+                if fetch is None or not fetch.done.wait(PREVIEW_REQUEST_WAIT):
+                    # The download continues in the background; the gallery retries 503.
+                    return self._send(503, b'{"error":"preview is being prepared"}', headers={'Retry-After': '3'})
+                if isinstance(fetch.error, (PreviewError, ValueError)):
+                    return self._send(415, b'{"error":"image preview unavailable"}')
+                if fetch.error is not None:
+                    # A provider-side reset must not look like this client hanging up.
+                    return self._send(502, b'{"error":"preview temporarily unavailable"}', headers={'Retry-After': '2'})
+                data = fetch.result[size]
                 sending = True
                 self._send(200, data, 'image/jpeg', {'Cache-Control': 'private, no-store', 'Vary': 'Cookie'}, media_lease=lease)
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):

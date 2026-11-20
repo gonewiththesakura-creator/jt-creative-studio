@@ -624,6 +624,21 @@ function feed(root, body, {reuse, engineButton}) {
      + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(full)}" data-src="${esc(src)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
    + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(src)}" data-full="${esc(full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
  }
+ // 2026-11-20 (owner request): a stocking 精修 picture and its 原图 show as one picture with a
+ // divider dragged left/right (原图 on the left). Either side failing falls back to two cards.
+ const splits = new Map();
+ function compareShot(job, after, index, before, other) {
+  const a = after.preview_url || after.url, b = before.preview_url || before.url;
+  if ([a, b].some(src => broken.has(src) || flaky.has(src))) return shot(job, after, index) + shot(job, before, other);
+  const key = job.id + ':' + index, at = splits.get(key) ?? 50;
+  // The 原图 label is also its download (always visible, also on phones); the bar keeps 精修's.
+  return shot(job, after, index)
+   .replace('<figure class="acc-shot"', `<figure class="acc-shot acc-cmp" data-split="${esc(key)}" style="--cmp:${at}%"`)
+   .replace('title="下载原文件" aria-label="下载原文件"', 'title="下载精修图" aria-label="下载精修图"')
+   .replace('<div class="acc-shot-bar">', () => `<img class="acc-art acc-cmp-a" loading="lazy" decoding="async" alt="${esc(before.stage_label || '原图')}" src="${esc(b)}">`
+    + `<i class="acc-cmp-line" role="slider" tabindex="0" aria-label="左右拖动，对比原图和精修" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${at}"></i>`
+    + `<a class="acc-tag acc-shot-tl" href="${esc(before.url || b)}" download title="下载原图">${icon('download')}原图</a><span class="acc-tag acc-cmp-tr">精修</span><div class="acc-shot-bar">`);
+ }
  function pendingShot(ratio, pct, note) {
   return `<div class="acc-shot pending" style="${ratio}"><div class="acc-prog"><b>${pct > 0 ? Math.round(pct) + '%' : '排队中'}</b><div class="acc-bar"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%"></i></div>${note ? `<small>${esc(note)}</small>` : ''}</div></div>`;
  }
@@ -673,7 +688,14 @@ function feed(root, body, {reuse, engineButton}) {
     const images = (job.images || []).filter(image => image && (image.url || image.preview_url));
     if (!images.length) continue;
     clearable = images.every(image => broken.has(image.preview_url || image.url));
-    items = images.map((image, i) => shot(job, image, i)).join('');
+    const shown = new Set();
+    items = images.map((image, i) => {
+     if (shown.has(i)) return '';
+     const j = image.compare_with;
+     if (image.stage_id !== 'stocking_refined' || !Number.isInteger(j) || images[j]?.compare_with !== i) return shot(job, image, i);
+     shown.add(j);
+     return compareShot(job, image, i, images[j], j);
+    }).join('');
    }
    if (clearable && job.id) stale.push(String(job.id));
    parts.push(group(job, engine, items, prompts[job.id] || job.prompt_excerpt || '', clearable));
@@ -716,6 +738,7 @@ function feed(root, body, {reuse, engineButton}) {
  box.addEventListener('click', event => {
   const target = event.target.closest('[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
+  if (event.target.closest('.acc-cmp') && !event.target.closest('.acc-shot-bar')) return;  // a tap moves the divider
   if (target.dataset.reload) { flaky.delete(target.dataset.reload); reloaded.delete(target.dataset.reload); return void render(); }
   if (target.dataset.dismiss) return void dismiss([target.dataset.dismiss], target);
   if (target.dataset.dismissAll !== undefined) return void dismiss(stale, target);
@@ -742,6 +765,32 @@ function feed(root, body, {reuse, engineButton}) {
   else if (target.dataset.open) { const img = viewer.querySelector('img'); img.src = target.dataset.open; viewer.querySelector('a').href = target.dataset.full || target.dataset.open; viewer.hidden = false; viewer.querySelector('[data-close]').focus(); }
  });
  box.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.matches('.acc-shot[data-open]')) event.target.click(); });
+ // Compare divider: mouse press jumps and drags; touch drags sideways only (vertical swipes keep
+ // scrolling, see touch-action in accretion.css); arrow keys on the handle step by 5%.
+ let dragging = null;
+ const split = (figure, at) => {
+  at = Math.round(Math.max(0, Math.min(100, at)));
+  splits.set(figure.dataset.split, at);
+  figure.style.setProperty('--cmp', at + '%');
+  figure.querySelector('.acc-cmp-line')?.setAttribute('aria-valuenow', at);
+ };
+ const slide = (figure, x) => { const rect = figure.getBoundingClientRect(); if (rect.width) split(figure, (x - rect.left) / rect.width * 100); };
+ box.addEventListener('pointerdown', event => {
+  const figure = event.target.closest?.('.acc-cmp');
+  if (!figure || event.target.closest('.acc-shot-bar, a') || event.button > 0) return;
+  dragging = figure;
+  figure.setPointerCapture?.(event.pointerId);
+  if (event.pointerType === 'mouse') { event.preventDefault(); slide(figure, event.clientX); }
+ });
+ box.addEventListener('pointermove', event => { if (dragging?.isConnected) slide(dragging, event.clientX); else dragging = null; });
+ for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => { dragging = null; });
+ box.addEventListener('keydown', event => {
+  const line = event.target.closest?.('.acc-cmp-line');
+  if (!line || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+  event.preventDefault();
+  const figure = line.closest('.acc-cmp');
+  split(figure, (splits.get(figure.dataset.split) ?? 50) + (event.key === 'ArrowLeft' ? -5 : 5));
+ });
  addEventListener('jt:feed-src', event => { source = event.detail; render(); });
  // Reload when a channel finishes or starts, and when the page shows again.
  let last = JSON.stringify(busy());

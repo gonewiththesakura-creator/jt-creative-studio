@@ -62,12 +62,20 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          # 2026-11-19: V6 anime stocking physical material rendering and creator postprocess
                          # covered by tests/test_stocking_workflow.py.
                          'rh_build_stocking_graph','rh_submit_stocking_graph','rh_run_stocking_render',
-                         '_rh_apply_stocking_postprocess','rh_run'}
+                         '_rh_apply_stocking_postprocess','rh_run',
+                         # 2026-11-20: previews download their original in the background (180 s) and are
+                         # prepared as soon as results exist; stocking keeps 精修+原图 pairs and the stage-1
+                         # task/charge (tests/test_stocking_preview_regression.py).
+                         '_PreviewFetch','_download_preview_source','start_remote_preview','prewarm_remote_previews',
+                         'public_job_images','_rh_billing_snapshot','_rh_stocking_refine_each'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
                         '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES',
                         # 2026-11-18: key from RUNNINGHUB_API_KEY_FILE then RUNNINGHUB_API_KEY (test_h3_pose_workflow).
-                        'RH_KEY'}
+                        'RH_KEY',
+                        # 2026-11-20: background preview download limits and state (test_stocking_preview_regression).
+                        'PREVIEW_SOURCE_TIMEOUT','PREVIEW_REQUEST_WAIT','PREVIEW_FETCH_LIMIT','PREVIEW_OWNER_PENDING_LIMIT',
+                        '_preview_fetch_lock','_preview_fetches','_preview_fetch_slots','STOCKING_FALLBACK_LABEL'}
         tree.body=[n for n in tree.body if not (
             isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in queue_functions) and not (
             isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in

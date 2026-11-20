@@ -132,7 +132,7 @@ def test_http_projection_cache_hit_ownership_revocation_and_original_download(im
         assert request(env, 'GET', path, user='bob')[0] == 404
         assert request(env, 'GET', path)[0] == 401
     assert len(env.downloads) == 1
-    assert env.downloads[0][1] == {'timeout': 25, 'max_bytes': cache_module.MAX_SOURCE_BYTES}
+    assert env.downloads[0][1] == {'timeout': env.panel.PREVIEW_SOURCE_TIMEOUT, 'max_bytes': cache_module.MAX_SOURCE_BYTES}
     assert len(list(env.panel._result_image_cache.root.iterdir())) == 2
     assert request(env, 'GET', image['url'], user='alice')[1] == b'private-output-bytes'
     assert env.media_calls == [(env.source['url'], env.source['file'])]
