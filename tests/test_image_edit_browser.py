@@ -223,12 +223,12 @@ def test_every_video_workflow_has_shared_upload_and_retains_parameters(browser):
     try:
         page.goto('http://fixture.test/video')
         host=current(page)
-        for workflow in [w for w in WORKFLOWS if w.get('kind')=='video']:
+        for workflow in [w for w in WORKFLOWS if w.get('kind')=='video' and not w.get('hidden')]:
             host.locator('.wb-scheme').click();host.locator('.wb-card[data-pick="'+workflow['id']+'"]').click()
             expect(host.locator('.drop')).to_have_count(len(workflow.get('rh_media',{})))
             expect(host.locator('.paste-target')).to_have_count(sum(m.get('type')=='image' for m in workflow.get('rh_media',{}).values()))
             for remove in host.locator('.media-remove').all():assert remove.text_content()==''
-        ids=[w['id'] for w in WORKFLOWS if w.get('kind')=='video' and 'prompt' in w.get('rh_params',{})]
+        ids=[w['id'] for w in WORKFLOWS if w.get('kind')=='video' and not w.get('hidden') and 'prompt' in w.get('rh_params',{})]
         host.locator('.wb-scheme').click();host.locator('.wb-card[data-pick="'+ids[0]+'"]').click()
         host.locator('#param_prompt').fill('keep this prompt')
         host.locator('.wb-scheme').click();host.locator('.wb-card[data-pick="'+ids[1]+'"]').click()

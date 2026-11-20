@@ -134,8 +134,13 @@ def test_all_catalog_workflows_start_with_at_most_one_upload(browser):
     page=browser.new_page(reduced_motion='reduce');errors,_,_=setup(page)
     try:
         page.goto('http://fixture.test/video');host=current(page)
-        for workflow in [w for w in WORKFLOWS if w.get('kind')=='video']:
-            host.locator('.wb-scheme').click();host.locator('.wb-card[data-pick="'+workflow['id']+'"]').click()
+        # Hidden entries (h3_pose_replace/transfer, merged into h3_pose) stay for history only and get no card.
+        hidden=[w['id'] for w in WORKFLOWS if w.get('kind')=='video' and w.get('hidden')]
+        assert hidden
+        for workflow in [w for w in WORKFLOWS if w.get('kind')=='video' and not w.get('hidden')]:
+            host.locator('.wb-scheme').click()
+            for wid in hidden:expect(host.locator('.wb-card[data-pick="'+wid+'"]')).to_have_count(0)
+            host.locator('.wb-card[data-pick="'+workflow['id']+'"]').click()
             expect(host.locator('.drop:visible')).to_have_count(1 if workflow.get('rh_media') else 0)
             expect(host.locator('#wfForm input[type=checkbox]:visible')).to_have_count(0)
         page.goto('http://fixture.test/realism');host=current(page)

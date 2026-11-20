@@ -267,6 +267,14 @@ def test_description_backfill_preserves_failed_state(membership_env, monkeypatch
     'https://runninghub.ai.evil.test/a.txt', 'https://user:password@rh-images.xiaomy.net/a.txt'])
 def test_description_url_boundary(membership_env, monkeypatch, url):
     import membership_media
-    monkeypatch.setattr(membership_media.socket, 'getaddrinfo', lambda *args, **kwargs: pytest.fail('invalid URL must fail before DNS'))
+    import urllib.parse
+    # Background threads (ComfyUI websocket) share socket.getaddrinfo: fail lookups with an ordinary
+    # network error instead of pytest.fail, then prove the description host itself was never resolved.
+    lookups = []
+    def no_dns(host, *args, **kwargs):
+        lookups.append(host)
+        raise OSError('DNS disabled in this test')
+    monkeypatch.setattr(membership_media.socket, 'getaddrinfo', no_dns)
     with pytest.raises(ValueError):
         membership_env.panel.rh_download_h3_description(url)
+    assert urllib.parse.urlsplit(url).hostname not in lookups
