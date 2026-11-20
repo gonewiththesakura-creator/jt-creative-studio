@@ -1520,6 +1520,21 @@ PROMPT_PRESETS_ASSET_RENAMES = {
 }
 
 
+# 049d6db rebuilt the creator bundle for top-level #spb stocking chip init (new name: earlier name).
+STOCKING_SPB_FIX_ASSET_RENAMES = {
+    'static/assets/index.cd578e7063b9.js': 'static/assets/index.767a18d96bf2.js',
+}
+
+
+def pre_stocking_spb_fix_paths(module):
+    """Candidates before 049d6db shipped the creator bundle under its new name."""
+    return tuple(STOCKING_SPB_FIX_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_h3_pose_v2_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_stocking_spb_fix_paths(module))
+
+
 # 4c6acdb rebuilt the video/realism bundles for the merged h3_pose entry (new name: earlier name).
 H3_POSE_V2_ASSET_RENAMES = {
     'static/assets/realism.8cf4fe3e8d46.js': 'static/assets/realism.16b11962c758.js',
@@ -1529,7 +1544,7 @@ H3_POSE_V2_ASSET_RENAMES = {
 
 def pre_h3_pose_v2_paths(module):
     """Candidates before 4c6acdb shipped the video/realism bundles under their new names."""
-    return tuple(H3_POSE_V2_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(H3_POSE_V2_ASSET_RENAMES.get(path, path) for path in pre_stocking_spb_fix_paths(module))
 
 
 def use_stocking_render_paths(monkeypatch, module):
@@ -2030,6 +2045,7 @@ def test_h3_pose_v2_exception_accepts_the_exact_reviewed_payload(monkeypatch):
         'e4e41778f6d5e04e564fd2e726947be6a2dfcaa2685f9a88a715594511caf6ae')
     assert module.REVIEWED_H3_POSE_V2_FRONTEND_SHA256 == (
         '0ed683b623fb39838294fd32a353817108f42aa74d69410d48efffdfba5d26af')
+    use_h3_pose_v2_paths(monkeypatch, module)
     assert set(H3_POSE_V2_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_H3_POSE_V2_RELEASE_PATHS_SHA256 == (
@@ -2063,6 +2079,7 @@ def test_h3_pose_v2_and_stocking_render_exceptions_do_not_accept_each_other(monk
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_h3_pose_v2_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_h3_pose_v2_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2078,3 +2095,56 @@ def test_h3_pose_v2_exception_rejects_a_changed_release_path_set(monkeypatch):
     module = load_module()
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_h3_pose_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, H3_POSE_V2_HEAD)
+
+
+STOCKING_SPB_FIX_HEAD = '049d6dbebda0339643f615060a00b61b52db5b8a'
+
+
+def test_stocking_spb_fix_exception_accepts_the_exact_reviewed_payload(monkeypatch):
+    module = load_module()
+    assert module.REVIEWED_STOCKING_SPB_FIX_COMMIT == STOCKING_SPB_FIX_HEAD
+    assert module.REVIEWED_STOCKING_SPB_FIX_RUNTIME_SHA256 == (
+        'aba4b42d6c2e8d78a0cfe4cede7ae1685f2526504f58f10a9e3aeec1ecaa7d12')
+    assert module.REVIEWED_STOCKING_SPB_FIX_FRONTEND_SHA256 == (
+        'ce24daf6aed104cb1f4845b64c5fcd618e4e95698303a0be43b6abf66a9b4aa3')
+    assert set(STOCKING_SPB_FIX_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STOCKING_SPB_FIX_RELEASE_PATHS_SHA256 == (
+        '82d4997d1865cd3fde3e854848532ad853e37cd6aa8b06accb32c7f0fb88b0b8')
+    assert module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)
+    assert not module.reviewed_stocking_spb_fix_patch('unreviewed-canary', STOCKING_SPB_FIX_HEAD)
+
+
+@pytest.mark.parametrize('current', [H3_POSE_V2_HEAD,
+                                     STOCKING_RENDER_HEAD,
+                                     '049d6db', 'HEAD', 'A' * 40, None])
+def test_stocking_spb_fix_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+def test_stocking_spb_fix_and_h3_pose_v2_exceptions_do_not_accept_each_other(monkeypatch):
+    module = load_module()
+    assert not module.reviewed_h3_pose_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)
+    use_h3_pose_v2_paths(monkeypatch, module)
+    assert not module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, H3_POSE_V2_HEAD)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_stocking_spb_fix_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)
+
+
+def test_stocking_spb_fix_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)

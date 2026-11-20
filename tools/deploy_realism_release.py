@@ -2866,6 +2866,53 @@ def reviewed_h3_pose_v2_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STOCKING_SPB_FIX_COMMIT = "049d6dbebda0339643f615060a00b61b52db5b8a"
+REVIEWED_STOCKING_SPB_FIX_RUNTIME_SHA256 = "aba4b42d6c2e8d78a0cfe4cede7ae1685f2526504f58f10a9e3aeec1ecaa7d12"
+REVIEWED_STOCKING_SPB_FIX_FRONTEND_SHA256 = "ce24daf6aed104cb1f4845b64c5fcd618e4e95698303a0be43b6abf66a9b4aa3"
+REVIEWED_STOCKING_SPB_FIX_RELEASE_PATHS_SHA256 = "82d4997d1865cd3fde3e854848532ad853e37cd6aa8b06accb32c7f0fb88b0b8"
+
+
+def reviewed_stocking_spb_fix_patch(tested_commit, current_head):
+    """Accept only the reviewed 049d6db payload (owner: "批准", 2026-11-19).
+
+    049d6db moves creator stocking preset chip initialization (#spb) out of
+    loadStyleConfigs() in build_unified_three_styles.py so the App Shell bundle
+    renders all 7 stocking preset chips on mount, and rebuilds the creator
+    frontend assets. Runtime backend and DreamAPI paths are unchanged.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STOCKING_SPB_FIX_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STOCKING_SPB_FIX_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STOCKING_SPB_FIX_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STOCKING_SPB_FIX_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STOCKING_SPB_FIX_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STOCKING_SPB_FIX_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2901,7 +2948,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_rh_h3_pose_patch(commit, current_head)
                                 or reviewed_prompt_presets_patch(commit, current_head)
                                 or reviewed_stocking_render_patch(commit, current_head)
-                                or reviewed_h3_pose_v2_patch(commit, current_head))
+                                or reviewed_h3_pose_v2_patch(commit, current_head)
+                                or reviewed_stocking_spb_fix_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -2933,6 +2981,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_prompt_presets_patch(commit, current_head)
                           or reviewed_stocking_render_patch(commit, current_head)
                           or reviewed_h3_pose_v2_patch(commit, current_head)
+                          or reviewed_stocking_spb_fix_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
