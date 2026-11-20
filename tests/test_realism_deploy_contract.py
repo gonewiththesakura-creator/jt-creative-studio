@@ -1520,14 +1520,14 @@ PROMPT_PRESETS_ASSET_RENAMES = {
 }
 
 
-# 69da44a rebuilt & compacted the creator/realism/video bundles for top-level #spb stocking chip init (new name: earlier name).
+# bdf8950 rebuilt & compacted the creator/realism/video bundles for top-level #spb stocking chip init (new name: earlier name).
 STOCKING_SPB_FIX_ASSET_RENAMES = {
-    'static/assets/index.2915a3b5238c.js': 'static/assets/index.767a18d96bf2.js',
-    'static/assets/index.ba80b379e8af.css': 'static/assets/index.48a03429e8ed.css',
-    'static/assets/realism.c79382d040fd.js': 'static/assets/realism.8cf4fe3e8d46.js',
-    'static/assets/realism.552c21b4ea48.css': 'static/assets/realism.a4644dde82a0.css',
-    'static/assets/video.8d9ca13bc2b5.js': 'static/assets/video.7f0ffbf3cdbb.js',
-    'static/assets/video.a1ff51cf4b81.css': 'static/assets/video.acdcf0943b24.css',
+    'static/assets/index.3f2e36bdf433.js': 'static/assets/index.767a18d96bf2.js',
+    'static/assets/index.ec4a4365c943.html': 'static/assets/index.971e7be9bd09.html',
+    'static/assets/index.3582c804521e.css': 'static/assets/index.48a03429e8ed.css',
+    'static/assets/realism.13623ab5cda4.html': 'static/assets/realism.941f432e4581.html',
+    'static/assets/realism.4560067a794e.css': 'static/assets/realism.a4644dde82a0.css',
+    'static/assets/video.fa525ef0f0c5.css': 'static/assets/video.acdcf0943b24.css',
 }
 
 
@@ -2102,20 +2102,20 @@ def test_h3_pose_v2_exception_rejects_a_changed_release_path_set(monkeypatch):
     assert not module.reviewed_h3_pose_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, H3_POSE_V2_HEAD)
 
 
-STOCKING_SPB_FIX_HEAD = '69da44ab92c82fe0dc9ceb286f2dcf2b3827d210'
+STOCKING_SPB_FIX_HEAD = 'bdf8950467c3a4a5a86433e1c6e6f01d1e76b755'
 
 
 def test_stocking_spb_fix_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_STOCKING_SPB_FIX_COMMIT == STOCKING_SPB_FIX_HEAD
     assert module.REVIEWED_STOCKING_SPB_FIX_RUNTIME_SHA256 == (
-        'aba4b42d6c2e8d78a0cfe4cede7ae1685f2526504f58f10a9e3aeec1ecaa7d12')
+        '98b2ad7ff7dbf18b6514c3e09a81b2bb9707558715eb08438263e2791dce7385')
     assert module.REVIEWED_STOCKING_SPB_FIX_FRONTEND_SHA256 == (
-        '9ecfba5c2e8e307d3df96390437ae8e0d5916dac07514fe96ec0b5e92b1e78a9')
+        'f765ed9e9d6a130b72c4055e0b6e5dc73513a93928449f9e6b1616d031289a81')
     assert set(STOCKING_SPB_FIX_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_SPB_FIX_RELEASE_PATHS_SHA256 == (
-        '9b30d592fc9a0897df88079268fcc13d9971c663637ca470adfb86b2b65837a0')
+        '7248ba6af4bdc0eca24fa67d6f5c33dbfe575b6e91e93b9cd21964f237635726')
     assert module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)
     assert not module.reviewed_stocking_spb_fix_patch('unreviewed-canary', STOCKING_SPB_FIX_HEAD)
 
