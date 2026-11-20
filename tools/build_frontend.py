@@ -57,11 +57,10 @@ def page_theme(theme):
 
 
 def compact_css(css):
-    # Comments, line indentation, trailing semicolons, zero px, paired hex, and space around delimiters.
+    # Comments, line indentation, trailing semicolons, zero px, paired hex, and space after colons/commas.
     css = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
     css = re.sub(r'\s*([{};])\s*', r'\1', css)
     css = re.sub(r'([,:])\s+', r'\1', css)
-    css = re.sub(r'\s*([>()])\s*', r'\1', css)
     css = re.sub(r'(?<![.\d])0px\b', '0', css)
     css = re.sub(r'#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3\b', r'#\1\2\3', css)
     css = css.replace(';}', '}')
