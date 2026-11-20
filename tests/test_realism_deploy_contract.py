@@ -1520,9 +1520,14 @@ PROMPT_PRESETS_ASSET_RENAMES = {
 }
 
 
-# 049d6db rebuilt the creator bundle for top-level #spb stocking chip init (new name: earlier name).
+# 69da44a rebuilt & compacted the creator/realism/video bundles for top-level #spb stocking chip init (new name: earlier name).
 STOCKING_SPB_FIX_ASSET_RENAMES = {
-    'static/assets/index.cd578e7063b9.js': 'static/assets/index.767a18d96bf2.js',
+    'static/assets/index.2915a3b5238c.js': 'static/assets/index.767a18d96bf2.js',
+    'static/assets/index.ba80b379e8af.css': 'static/assets/index.48a03429e8ed.css',
+    'static/assets/realism.c79382d040fd.js': 'static/assets/realism.8cf4fe3e8d46.js',
+    'static/assets/realism.552c21b4ea48.css': 'static/assets/realism.a4644dde82a0.css',
+    'static/assets/video.8d9ca13bc2b5.js': 'static/assets/video.7f0ffbf3cdbb.js',
+    'static/assets/video.a1ff51cf4b81.css': 'static/assets/video.acdcf0943b24.css',
 }
 
 
@@ -2097,7 +2102,7 @@ def test_h3_pose_v2_exception_rejects_a_changed_release_path_set(monkeypatch):
     assert not module.reviewed_h3_pose_v2_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, H3_POSE_V2_HEAD)
 
 
-STOCKING_SPB_FIX_HEAD = '049d6dbebda0339643f615060a00b61b52db5b8a'
+STOCKING_SPB_FIX_HEAD = '69da44ab92c82fe0dc9ceb286f2dcf2b3827d210'
 
 
 def test_stocking_spb_fix_exception_accepts_the_exact_reviewed_payload(monkeypatch):
@@ -2106,11 +2111,11 @@ def test_stocking_spb_fix_exception_accepts_the_exact_reviewed_payload(monkeypat
     assert module.REVIEWED_STOCKING_SPB_FIX_RUNTIME_SHA256 == (
         'aba4b42d6c2e8d78a0cfe4cede7ae1685f2526504f58f10a9e3aeec1ecaa7d12')
     assert module.REVIEWED_STOCKING_SPB_FIX_FRONTEND_SHA256 == (
-        'ce24daf6aed104cb1f4845b64c5fcd618e4e95698303a0be43b6abf66a9b4aa3')
+        '9ecfba5c2e8e307d3df96390437ae8e0d5916dac07514fe96ec0b5e92b1e78a9')
     assert set(STOCKING_SPB_FIX_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_SPB_FIX_RELEASE_PATHS_SHA256 == (
-        '82d4997d1865cd3fde3e854848532ad853e37cd6aa8b06accb32c7f0fb88b0b8')
+        '9b30d592fc9a0897df88079268fcc13d9971c663637ca470adfb86b2b65837a0')
     assert module.reviewed_stocking_spb_fix_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SPB_FIX_HEAD)
     assert not module.reviewed_stocking_spb_fix_patch('unreviewed-canary', STOCKING_SPB_FIX_HEAD)
 
