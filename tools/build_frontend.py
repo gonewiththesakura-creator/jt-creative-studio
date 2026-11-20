@@ -57,10 +57,13 @@ def page_theme(theme):
 
 
 def compact_css(css):
-    # Comments, line indentation, trailing semicolons, and space after colons/commas.
+    # Comments, line indentation, trailing semicolons, zero px, paired hex, and space around delimiters.
     css = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
     css = re.sub(r'\s*([{};])\s*', r'\1', css)
     css = re.sub(r'([,:])\s+', r'\1', css)
+    css = re.sub(r'\s*([>()])\s*', r'\1', css)
+    css = re.sub(r'(?<![.\d])0px\b', '0', css)
+    css = re.sub(r'#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3\b', r'#\1\2\3', css)
     css = css.replace(';}', '}')
     return re.sub(r'\n\s*', '', css).strip() + '\n'
 
@@ -116,13 +119,13 @@ def build():
             profiles = json.loads((ROOT / source.lstrip('/')).read_text(encoding='utf8'))
             profile_urls = {key: asset('style-'+key, external_images(json.dumps(value,ensure_ascii=False,separators=(',', ':'))), 'json') for key,value in profiles.items()}
             code = 'const STYLE_ASSETS=' + json.dumps(profile_urls) + ';\n' + code
-        compiled = compact_js(subprocess.run(['node', str(FRONT / 'compile-page.mjs')], input=json.dumps({
+        compiled = subprocess.run(['node', str(FRONT / 'compile-page.mjs')], input=json.dumps({
             'code': code, 'ids': re.findall(r'\bid="([^"]+)"', body), 'creator': name == 'index',
-            'styleLoader': (FRONT / 'pages/creator/style-data.js').read_text(encoding='utf8'),
-        }), encoding='utf8', capture_output=True, check=True).stdout)
+            'styleLoader': compact_js((FRONT / 'pages/creator/style-data.js').read_text(encoding='utf8')),
+        }), encoding='utf8', capture_output=True, check=True).stdout
         manifest['pages'][route] = {
             'module': asset(name, compiled, 'js'),
-            'markup': asset(name, body, 'html'),
+            'markup': asset(name, re.sub(r'>\s+<', '><', body), 'html'),
             'css': asset(name, compact_css(scoped_css(css + '\n' + page_theme(theme)) + '\n' + (FRONT/'styles/page.css').read_text(encoding='utf8')
                          + '\n' + (FRONT/'styles/accretion.css').read_text(encoding='utf8')), 'css'),
             'title': title,
