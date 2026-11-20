@@ -57,10 +57,18 @@ def page_theme(theme):
 
 
 def compact_css(css):
-    # Comments and line indentation only; spacing inside rules and strings is kept.
+    # Comments, line indentation, trailing semicolons, and space after colons/commas.
     css = re.sub(r'/\*.*?\*/', '', css, flags=re.S)
     css = re.sub(r'\s*([{};])\s*', r'\1', css)
-    return re.sub(r'\n\s+', '\n', css).strip() + '\n'
+    css = re.sub(r'([,:])\s+', r'\1', css)
+    css = css.replace(';}', '}')
+    return re.sub(r'\n\s*', '', css).strip() + '\n'
+
+
+def compact_js(js):
+    js = re.sub(r'(?m)^\s*//.*$', '', js)
+    js = re.sub(r'\n[ \t]+', '\n', js)
+    return re.sub(r'\n+', '\n', js).strip() + '\n'
 
 
 def build():
@@ -108,10 +116,10 @@ def build():
             profiles = json.loads((ROOT / source.lstrip('/')).read_text(encoding='utf8'))
             profile_urls = {key: asset('style-'+key, external_images(json.dumps(value,ensure_ascii=False,separators=(',', ':'))), 'json') for key,value in profiles.items()}
             code = 'const STYLE_ASSETS=' + json.dumps(profile_urls) + ';\n' + code
-        compiled = subprocess.run(['node', str(FRONT / 'compile-page.mjs')], input=json.dumps({
+        compiled = compact_js(subprocess.run(['node', str(FRONT / 'compile-page.mjs')], input=json.dumps({
             'code': code, 'ids': re.findall(r'\bid="([^"]+)"', body), 'creator': name == 'index',
             'styleLoader': (FRONT / 'pages/creator/style-data.js').read_text(encoding='utf8'),
-        }), encoding='utf8', capture_output=True, check=True).stdout
+        }), encoding='utf8', capture_output=True, check=True).stdout)
         manifest['pages'][route] = {
             'module': asset(name, compiled, 'js'),
             'markup': asset(name, body, 'html'),
