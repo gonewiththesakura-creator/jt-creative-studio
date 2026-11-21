@@ -2961,6 +2961,53 @@ def reviewed_stocking_preview_compare_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STOCKING_V7_MASK_COMMIT = "925a044ce492b86ab36049c903486dcbe70345b2"
+REVIEWED_STOCKING_V7_MASK_RUNTIME_SHA256 = "5c8a53b4659a6895519c4c62785b5ba9de0970d9984a3cda458a138f36338aa9"
+REVIEWED_STOCKING_V7_MASK_FRONTEND_SHA256 = "2fef236787852ebfd9ca252558e32ccbc7075bec7b7b4db1843b7ae81dc82a84"
+REVIEWED_STOCKING_V7_MASK_RELEASE_PATHS_SHA256 = "3ea6e5466416d685139554cf60029f1a2300820c421a38193b21df0191949f01"
+
+
+def reviewed_stocking_v7_mask_patch(tested_commit, current_head):
+    """Accept only the reviewed 925a044 payload (V7 masked stocking render + 3-level strength control).
+
+    925a044 upgrades stocking_workflow.py to Plan B (SAM stocking-only mask eroded inward -5px,
+    2px soft interior blur, ImageCompositeMasked onto untouched original, ImageBlend 45/72/95%,
+    removing miaomiaoRealskin & FaceDetailer), adds stocking_strength validation/forwarding in
+    server.py, and adds the 3-level strength chip bar in the creator UI.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STOCKING_V7_MASK_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STOCKING_V7_MASK_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STOCKING_V7_MASK_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STOCKING_V7_MASK_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STOCKING_V7_MASK_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STOCKING_V7_MASK_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -2998,7 +3045,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_stocking_render_patch(commit, current_head)
                                 or reviewed_h3_pose_v2_patch(commit, current_head)
                                 or reviewed_stocking_spb_fix_patch(commit, current_head)
-                                or reviewed_stocking_preview_compare_patch(commit, current_head))
+                                or reviewed_stocking_preview_compare_patch(commit, current_head)
+                                or reviewed_stocking_v7_mask_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3032,6 +3080,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_h3_pose_v2_patch(commit, current_head)
                           or reviewed_stocking_spb_fix_patch(commit, current_head)
                           or reviewed_stocking_preview_compare_patch(commit, current_head)
+                          or reviewed_stocking_v7_mask_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):

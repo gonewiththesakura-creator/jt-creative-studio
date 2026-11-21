@@ -1540,9 +1540,24 @@ STOCKING_PREVIEW_COMPARE_ASSET_RENAMES = {
 }
 
 
+STOCKING_V7_MASK_ASSET_RENAMES = {
+    'static/assets/index.70e5b27355ba.js': 'static/assets/index.3f2e36bdf433.js',
+    'static/assets/index.f93359787eaa.html': 'static/assets/index.ec4a4365c943.html',
+}
+
+
+def pre_stocking_v7_mask_paths(module):
+    """Candidates before 925a044 shipped the V7 masked stocking strength UI."""
+    return tuple(STOCKING_V7_MASK_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_stocking_preview_compare_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_stocking_v7_mask_paths(module))
+
+
 def pre_stocking_preview_compare_paths(module):
     """Candidates before fc96ada changed the preview and comparison assets."""
-    return tuple(STOCKING_PREVIEW_COMPARE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(STOCKING_PREVIEW_COMPARE_ASSET_RENAMES.get(path, path) for path in pre_stocking_v7_mask_paths(module))
 
 
 def use_stocking_spb_fix_paths(monkeypatch, module):
@@ -2180,13 +2195,14 @@ def test_stocking_spb_fix_exception_rejects_a_changed_release_path_set(monkeypat
 STOCKING_PREVIEW_COMPARE_HEAD = 'fc96adad7d9d07a2fc96da43655f2f09ad111438'
 
 
-def test_stocking_preview_compare_exception_accepts_the_exact_reviewed_payload():
+def test_stocking_preview_compare_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_STOCKING_PREVIEW_COMPARE_COMMIT == STOCKING_PREVIEW_COMPARE_HEAD
     assert module.REVIEWED_STOCKING_PREVIEW_COMPARE_RUNTIME_SHA256 == (
         '93de16d28098eca71206ae3c5eebe706e1d8da02920c4c536c3ea743d441cf0d')
     assert module.REVIEWED_STOCKING_PREVIEW_COMPARE_FRONTEND_SHA256 == (
         '0a1a02b98413c7a1ce798f9a872358f8268b75b3e25a139f2a7e4cb4b6289bee')
+    use_stocking_preview_compare_paths(monkeypatch, module)
     assert set(STOCKING_PREVIEW_COMPARE_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_PREVIEW_COMPARE_RELEASE_PATHS_SHA256 == (
@@ -2204,6 +2220,7 @@ def test_stocking_preview_compare_exception_rejects_other_commits(current):
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_stocking_preview_compare_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_stocking_preview_compare_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2219,3 +2236,47 @@ def test_stocking_preview_compare_exception_rejects_a_changed_release_path_set(m
     module = load_module()
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_stocking_preview_compare_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_PREVIEW_COMPARE_HEAD)
+
+
+STOCKING_V7_MASK_HEAD = '925a044ce492b86ab36049c903486dcbe70345b2'
+
+
+def test_stocking_v7_mask_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_STOCKING_V7_MASK_COMMIT == STOCKING_V7_MASK_HEAD
+    assert module.REVIEWED_STOCKING_V7_MASK_RUNTIME_SHA256 == (
+        '5c8a53b4659a6895519c4c62785b5ba9de0970d9984a3cda458a138f36338aa9')
+    assert module.REVIEWED_STOCKING_V7_MASK_FRONTEND_SHA256 == (
+        '2fef236787852ebfd9ca252558e32ccbc7075bec7b7b4db1843b7ae81dc82a84')
+    assert set(STOCKING_V7_MASK_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STOCKING_V7_MASK_RELEASE_PATHS_SHA256 == (
+        '3ea6e5466416d685139554cf60029f1a2300820c421a38193b21df0191949f01')
+    assert module.reviewed_stocking_v7_mask_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_V7_MASK_HEAD)
+    assert not module.reviewed_stocking_v7_mask_patch('unreviewed-canary', STOCKING_V7_MASK_HEAD)
+
+
+@pytest.mark.parametrize('current', [STOCKING_PREVIEW_COMPARE_HEAD, STOCKING_SPB_FIX_HEAD, '925a044', 'HEAD', 'A' * 40, None])
+def test_stocking_v7_mask_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_stocking_v7_mask_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_stocking_v7_mask_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_stocking_v7_mask_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_V7_MASK_HEAD)
+
+
+def test_stocking_v7_mask_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_stocking_v7_mask_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_V7_MASK_HEAD)
