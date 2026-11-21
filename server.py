@@ -3844,7 +3844,7 @@ def _rh_stocking_refine_each(job, base_images, preset_id, w_carrier, base_seed, 
                 preset_id=preset_id,
                 user_prompt="",
                 protect_face=True,
-                denoise_level="standard",
+                denoise_level=str(job.get("stocking_strength") or "standard"),
                 seed=base_seed + idx * 17,
                 filename_prefix=prefix,
             )
@@ -6576,6 +6576,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, b'{"error":"unknown stocking_preset"}')
             if generation_backend != "cloud":
                 stocking_preset = "off"
+            stocking_strength = str(body.get("stocking_strength") or "standard").strip()
+            if stocking_strength not in stocking_workflow.DENOISE_OFFSETS:
+                return self._send(400, b'{"error":"unknown stocking_strength"}')
+            if stocking_preset == "off":
+                stocking_strength = "standard"
             # Staged sketch painting was retired. Old clients may still send a
             # saved sequence value, but every new task executes exactly once.
             sequence_mode = "off"
@@ -6594,6 +6599,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "seed_mode": seed_mode, "style_id": style_id,
                 "style_variant": preset["id"], "mode": mode,
                 "stocking_preset": stocking_preset,
+                "stocking_strength": stocking_strength,
                 "api_model": api_model if generation_backend == "api" else None,
                 "api_quality": api_quality if generation_backend == "api" else None,
                 "api_fit": api_fit if generation_backend == "api" else None,
@@ -6631,6 +6637,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "download_finished": None, "style_id": style_id,
                    "style_variant": preset["id"], "mode": mode,
                    "stocking_preset": stocking_preset,
+                   "stocking_strength": stocking_strength,
                    "sequence_mode": sequence_mode, "generation_backend": generation_backend,
                    "client_request_id": client_request_id,
                    "request_session_hash": session_hash,

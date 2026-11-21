@@ -1,4 +1,4 @@
-"""Server-owned graph builder for V6 Anime Stocking Physical Material Rendering (RunningHub API format).
+"""Server-owned graph builder for V7 Masked Anime Stocking Physical Material Rendering (RunningHub API format).
 
 Supports 6 presets:
   - auto_preserve   : Auto-detect existing stockings via RH_Captioner, preserve original color/pattern,
@@ -9,11 +9,11 @@ Supports 6 presets:
   - 25d_ash_gray    : 25D morandi smoke ash-gray pearl tights (high-density shimmering micro-granules).
   - 50d_velvet_black: 50D deep black matte velvet tights (dense microfiber + subtle stretched glow).
 
-Pipeline:
-  LoadImage -> Z-Image Turbo + Tutu 8D Stockings LoRA (break flat shading)
-  -> ImageScaleBy 1.35x -> miaomiaoRealskin_epsV13 (micro-denier knit grain)
-  -> easy imageColorMatch (AdaIN lock to source anime palette)
-  -> [Optional] FaceDetailer (waiIllustriousSDXL_v170 + NffaV1.3) to preserve 100% pure anime face
+Pipeline (V7 Plan B — Stocking-Only Masked Blend):
+  LoadImage -> Z-Image Turbo + Tutu 8D Stockings LoRA -> easy imageColorMatch (AdaIN lock to source)
+  -> GroundingDINO + SAM (sam_vit_b) stocking-only mask -> GrowMask(-5) inward erosion (protects garter/ink lines)
+  -> ImageBlur(2) soft interior feather -> ImageCompositeMasked onto untouched original
+  -> ImageBlend (light 0.45 / standard 0.72 / deep 0.95)
   -> SaveImage
 """
 
@@ -142,6 +142,12 @@ DENOISE_OFFSETS = {
     "deep": 0.07,
 }
 
+BLEND_FACTORS = {
+    "light": 0.45,
+    "standard": 0.72,
+    "deep": 0.95,
+}
+
 
 def build_graph(
     image_name,
@@ -152,9 +158,17 @@ def build_graph(
     seed=42,
     filename_prefix="JT_V6_Stocking",
 ):
-    """Build the RunningHub API-format graph for V6 stocking physical material rendering."""
+    """Build the RunningHub API-format graph for V7 stocking-only masked physical material rendering.
+
+    Non-stocking regions (face, eyes, clothes, garter belts, background) are 100% preserved
+    from the original LoadImage via inward-eroded SAM masking + ImageCompositeMasked.
+    `protect_face` is accepted for backward compatibility with existing callers.
+    """
+    _ = protect_face
     preset = STOCKING_PRESETS.get(preset_id) or STOCKING_PRESETS["auto_preserve"]
-    offset = DENOISE_OFFSETS.get(str(denoise_level or "standard"), 0.0)
+    level = str(denoise_level or "standard")
+    offset = DENOISE_OFFSETS.get(level, 0.0)
+    blend_factor = BLEND_FACTORS.get(level, BLEND_FACTORS["standard"])
     z_denoise = round(max(0.20, min(0.60, preset["base_denoise"] + offset)), 2)
     extra = str(user_prompt or "").strip()
     z_prompt = preset["z_prompt_prefix"] + (f" 补充要求：{extra}" if extra else "")
@@ -241,48 +255,6 @@ def build_graph(
             "class_type": "VAEDecode",
             "inputs": {"vae": ["12", 0], "samples": ["18", 0]},
         },
-        "29": {
-            "class_type": "ImageScaleBy",
-            "inputs": {"image": ["19", 0], "upscale_method": "lanczos", "scale_by": 1.35},
-        },
-        "20": {
-            "class_type": "CheckpointLoaderSimple",
-            "inputs": {"ckpt_name": "miaomiaoRealskin_epsV13.safetensors"},
-        },
-        "21": {
-            "class_type": "VAEEncode",
-            "inputs": {"pixels": ["29", 0], "vae": ["20", 2]},
-        },
-        "22": {
-            "class_type": "CLIPTextEncode",
-            "inputs": {"text": preset["realskin_prompt"], "clip": ["20", 1]},
-        },
-        "23": {
-            "class_type": "CLIPTextEncode",
-            "inputs": {
-                "text": "overexposed, too bright, harsh light, 3d realistic face, bad anatomy, deformed feet, fishnet, blurry",
-                "clip": ["20", 1],
-            },
-        },
-        "24": {
-            "class_type": "KSampler",
-            "inputs": {
-                "model": ["20", 0],
-                "positive": ["22", 0],
-                "negative": ["23", 0],
-                "latent_image": ["21", 0],
-                "seed": seed_int + 1,
-                "steps": 18,
-                "cfg": 3.5,
-                "sampler_name": preset["realskin_sampler"],
-                "scheduler": "karras",
-                "denoise": preset["realskin_denoise"],
-            },
-        },
-        "25": {
-            "class_type": "VAEDecode",
-            "inputs": {"vae": ["20", 2], "samples": ["24", 0]},
-        },
         "440": {
             "class_type": "easy imageColorMatch",
             "inputs": {
@@ -290,92 +262,67 @@ def build_graph(
                 "image_ref": ["8", 0],
                 "method": "adain",
                 "image_output": "Preview",
-                "image_target": ["25", 0],
+                "image_target": ["19", 0],
             },
         },
+        "60": {
+            "class_type": "GroundingDinoModelLoader (segment anything)",
+            "inputs": {"model_name": "GroundingDINO_SwinT_OGC (694MB)"},
+        },
+        "61": {
+            "class_type": "SAMModelLoader (segment anything)",
+            "inputs": {"model_name": "sam_vit_b (375MB)"},
+        },
+        "62": {
+            "class_type": "GroundingDinoSAMSegment (segment anything)",
+            "inputs": {
+                "prompt": "stockings, pantyhose, tights",
+                "threshold": 0.32,
+                "sam_model": ["61", 0],
+                "grounding_dino_model": ["60", 0],
+                "image": ["8", 0],
+            },
+        },
+        # Pull mask 5px inward so garter belts, ink outlines, socks and skirt hems stay 100% untouched.
+        "63": {
+            "class_type": "GrowMask",
+            "inputs": {"mask": ["62", 1], "expand": -5, "tapered_corners": True},
+        },
+        "64": {
+            "class_type": "MaskToImage",
+            "inputs": {"mask": ["63", 0]},
+        },
+        "65": {
+            "class_type": "ImageBlur",
+            "inputs": {"image": ["64", 0], "blur_radius": 2, "sigma": 1.2},
+        },
+        "66": {
+            "class_type": "ImageToMask",
+            "inputs": {"image": ["65", 0], "channel": "red"},
+        },
+        "67": {
+            "class_type": "ImageCompositeMasked",
+            "inputs": {
+                "destination": ["8", 0],
+                "source": ["440", 0],
+                "x": 0,
+                "y": 0,
+                "resize_source": True,
+                "mask": ["66", 0],
+            },
+        },
+        "68": {
+            "class_type": "ImageBlend",
+            "inputs": {
+                "image1": ["8", 0],
+                "image2": ["67", 0],
+                "blend_factor": blend_factor,
+                "blend_mode": "normal",
+            },
+        },
+        "91": {
+            "class_type": "SaveImage",
+            "inputs": {"filename_prefix": str(filename_prefix), "images": ["68", 0]},
+        },
     })
-
-    final_image_ref = ["440", 0]
-
-    if protect_face:
-        graph.update({
-            "50": {
-                "class_type": "CheckpointLoaderSimple",
-                "inputs": {"ckpt_name": "waiIllustriousSDXL_v170.safetensors"},
-            },
-            "51": {
-                "class_type": "LoraLoader",
-                "inputs": {
-                    "lora_name": "NffaV1.3-000018.safetensors",
-                    "strength_model": 0.75,
-                    "strength_clip": 1.0,
-                    "model": ["50", 0],
-                    "clip": ["50", 1],
-                },
-            },
-            "52": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {
-                    "text": "masterpiece, best quality, ultra detailed anime face, delicate 2.5D anime thick-paint shading, soft warm lighting",
-                    "clip": ["51", 1],
-                },
-            },
-            "53": {
-                "class_type": "CLIPTextEncode",
-                "inputs": {
-                    "text": "realistic 3d nose, photorealistic lips, ugly face, deformed eyes, bad anatomy, overexposed, lowres",
-                    "clip": ["51", 1],
-                },
-            },
-            "54": {
-                "class_type": "UltralyticsDetectorProvider",
-                "inputs": {"model_name": "bbox/face_yolov8m.pt"},
-            },
-            "55": {
-                "class_type": "FaceDetailer",
-                "inputs": {
-                    "image": ["440", 0],
-                    "model": ["51", 0],
-                    "clip": ["51", 1],
-                    "vae": ["50", 2],
-                    "positive": ["52", 0],
-                    "negative": ["53", 0],
-                    "bbox_detector": ["54", 0],
-                    "guide_size": 512,
-                    "guide_size_for": True,
-                    "max_size": 1024,
-                    "seed": seed_int + 2,
-                    "steps": 18,
-                    "cfg": 5.0,
-                    "sampler_name": "euler",
-                    "scheduler": "karras",
-                    "denoise": 0.42,
-                    "feather": 15,
-                    "noise_mask": True,
-                    "force_inpaint": True,
-                    "bbox_threshold": 0.4,
-                    "bbox_dilation": 10,
-                    "bbox_crop_factor": 3.2,
-                    "sam_detection_hint": "center-1",
-                    "sam_dilation": 0,
-                    "sam_threshold": 0.93,
-                    "sam_bbox_expansion": 0,
-                    "sam_mask_hint_threshold": 0.7,
-                    "sam_mask_hint_use_negative": "False",
-                    "drop_size": 10,
-                    "wildcard": "",
-                    "cycle": 1,
-                    "inpaint_model": False,
-                    "noise_mask_feather": 20,
-                    "tiled_encode": False,
-                    "tiled_decode": False,
-                },
-            },
-        })
-        final_image_ref = ["55", 0]
-
-    graph["91"] = {
-        "class_type": "SaveImage",
-        "inputs": {"filename_prefix": str(filename_prefix), "images": final_image_ref},
-    }
     return graph

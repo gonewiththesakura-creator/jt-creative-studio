@@ -30,12 +30,17 @@ def test_stocking_graph_all_combinations_valid():
                     assert "140" in g and g["140"]["class_type"] == "easy promptConcat"
                 else:
                     assert "14" not in g
-                if protect_face:
-                    assert "55" in g and g["55"]["class_type"] == "FaceDetailer"
-                    assert g["91"]["inputs"]["images"] == ["55", 0]
-                else:
-                    assert "55" not in g
-                    assert g["91"]["inputs"]["images"] == ["440", 0]
+                # V7 masked stocking-only blend: no FaceDetailer, no miaomiaoRealskin;
+                # SAM stocking mask eroded inward (-5) + soft feather (2) + ImageCompositeMasked + ImageBlend.
+                assert "55" not in g and "20" not in g
+                assert g["62"]["class_type"] == "GroundingDinoSAMSegment (segment anything)"
+                assert g["63"]["class_type"] == "GrowMask" and g["63"]["inputs"]["expand"] == -5
+                assert g["65"]["class_type"] == "ImageBlur" and g["65"]["inputs"]["blur_radius"] == 2
+                assert g["67"]["class_type"] == "ImageCompositeMasked"
+                assert g["67"]["inputs"]["destination"] == ["8", 0]
+                assert g["68"]["class_type"] == "ImageBlend"
+                assert g["68"]["inputs"]["blend_factor"] == stocking_workflow.BLEND_FACTORS[level]
+                assert g["91"]["inputs"]["images"] == ["68", 0]
                 for nid, node in g.items():
                     for k, val in node["inputs"].items():
                         if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
