@@ -283,3 +283,129 @@ def test_each_pair_preview_starts_as_soon_as_that_pair_is_refined(image_env, mon
     for index in range(4):
         assert request(env, 'GET', '/api/rh-preview/%s/%d?size=thumb' % (env.job['id'], index), user='alice')[0] == 200
     assert len(env.downloads) == 4
+
+
+def test_history_retention_hides_finished_jobs_older_than_24h_sitewide(membership_env):
+    """2026-11-21 Batch 1: finished jobs >24h are hidden site-wide; active jobs stay visible."""
+    from test_membership_http import json_request, put_job
+    env = membership_env
+    now = time.time()
+    old = now - env.panel.HISTORY_RETENTION_SECONDS - 120
+    fresh = now - 60
+    assert env.panel.HISTORY_RETENTION_SECONDS == 24 * 3600
+    put_job(env, 'alice', 'c1' + '0' * 10, 'done', workflow='anima02', style_id='cold', video_queued=False, created=fresh)
+    put_job(env, 'alice', 'c2' + '0' * 10, 'done', workflow='anima02', style_id='cold', video_queued=False, created=old)
+    put_job(env, 'alice', 'c3' + '0' * 10, 'running', workflow='anima02', style_id='cold', video_queued=False, created=old)
+    put_job(env, 'alice', 'r1' + '0' * 10, 'done', workflow='member-workflow', style_id='realism', video_queued=False, created=fresh)
+    put_job(env, 'alice', 'r2' + '0' * 10, 'done', workflow='member-workflow', style_id='realism', video_queued=False, created=old)
+    put_job(env, 'alice', 'v1' + '0' * 10, 'done', workflow='member-video', style_id='video', video_queued=False, created=fresh)
+    put_job(env, 'alice', 'v2' + '0' * 10, 'done', workflow='member-video', style_id='video', video_queued=False, created=old)
+    put_job(env, 'alice', 'v3' + '0' * 10, 'queued', workflow='member-video', style_id='video', video_queued=True, created=old)
+
+    for scope, expected in (('creator', {'c1' + '0' * 10, 'c3' + '0' * 10}),
+                            ('realism', {'r1' + '0' * 10}),
+                            ('video', {'v1' + '0' * 10, 'v3' + '0' * 10})):
+        status, rows, _ = json_request(env, 'GET', f'/api/jobs?scope={scope}&limit=30', user='alice')
+        assert status == 200 and {r['id'] for r in rows} == expected
+        status, counts, _ = json_request(env, 'GET', f'/api/library-counts?scope={scope}', user='alice')
+        assert status == 200 and counts['history'] == len(expected)
+
+    status, vq, _ = json_request(env, 'GET', '/api/video-queue', user='alice')
+    assert status == 200 and {r['id'] for r in vq['jobs']} == {'v1' + '0' * 10, 'v3' + '0' * 10}
+    # Direct job access still works for favorites / links.
+    assert json_request(env, 'GET', '/api/job/' + 'c2' + '0' * 10, user='alice')[0] == 200
+
+
+def test_favorites_cap_100_auto_evicts_oldest_for_videos_and_images(membership_env, monkeypatch):
+    """2026-11-21 Batch 1: favorites cap is 100 and auto-evicts oldest on overflow (no 409)."""
+    from test_membership_http import activate, json_request, put_job
+    env = membership_env
+    activate(env, 'alice')
+    assert env.panel.MAX_FAVORITES == 100
+    monkeypatch.setattr(env.panel, 'MAX_FAVORITES', 2)
+    job = put_job(env, 'alice', 'v9' + '0' * 10, 'done', workflow='member-video', style_id='video', video_queued=False,
+                  images=[{'url': 'https://cdn.example/out.mp4', 'file_type': 'mp4', 'remote': True}])
+    owner_hash = env.panel._jobs[job['id']]['request_session_hash']
+    old_file = env.panel.FAVORITES_DIR / 'oldest.png'
+    old_file.write_bytes(png((16, 16)))
+    env.panel._favorites = {
+        'oldest': {'id': 'oldest', 'created': 10.0, 'owner_session_hash': owner_hash, 'image_path': str(old_file), 'style_id': 'cold'},
+        'newer': {'id': 'newer', 'created': 20.0, 'owner_session_hash': owner_hash, 'image_path': '', 'style_id': 'cold'},
+        'other': {'id': 'other', 'created': 1.0, 'owner_session_hash': 'different-owner', 'image_path': '', 'style_id': 'cold'},
+    }
+    status, fav, _ = json_request(env, 'POST', '/api/favorites', {'job_id': job['id'], 'image_index': 0}, user='alice')
+    assert status == 202 and fav['archive_status'] == 'saving'
+    assert 'oldest' not in env.panel._favorites and not old_file.exists()
+    assert {'newer', fav['id'], 'other'} == set(env.panel._favorites)
+
+
+def test_feed_uses_thumbs_and_lightbox_shows_before_after_and_ondemand_original():
+    """2026-11-21 Batch 1: feed cards load thumb_url only; clicking opens #jtLightbox with Before/After + on-demand original."""
+    import json
+    import mimetypes
+    from pathlib import Path
+    from urllib.parse import urlparse
+    from playwright.sync_api import sync_playwright, expect
+
+    root = Path(__file__).resolve().parents[1]
+    pic = png((64, 96))
+    seen = []
+    job = {
+        'id': 'cmp123456789', 'status': 'done', 'generation_backend': 'cloud', 'style_id': 'cold',
+        'width': 768, 'height': 1024, 'batch': 1, 'seed': 42, 'created': time.time(),
+        'images': [
+            {'url': '/api/result-media/cmp123456789/0', 'preview_url': '/api/rh-preview/cmp123456789/0?size=view',
+             'thumb_url': '/api/rh-preview/cmp123456789/0?size=thumb', 'stage_id': 'stocking_refined',
+             'stage_label': '精修', 'compare_with': 1},
+            {'url': '/api/result-media/cmp123456789/1', 'preview_url': '/api/rh-preview/cmp123456789/1?size=view',
+             'thumb_url': '/api/rh-preview/cmp123456789/1?size=thumb', 'stage_id': 'stocking_original',
+             'stage_label': '原图', 'compare_with': 0},
+        ],
+    }
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=['--disable-webgl'])
+        page = browser.new_page(viewport={'width': 1280, 'height': 800})
+        def serve(route):
+            url = route.request.url
+            parsed = urlparse(url)
+            seen.append(parsed.path + (('?' + parsed.query) if parsed.query else ''))
+            if parsed.path == '/api/auth/me': return route.fulfill(json={'enabled': False, 'authenticated': False})
+            if parsed.path == '/api/jobs': return route.fulfill(json=[job])
+            if parsed.path.startswith(('/api/rh-preview/', '/api/result-media/')):
+                return route.fulfill(body=pic, content_type='image/png', headers={'Cache-Control': 'no-store'})
+            if parsed.path.startswith('/api/'): return route.fulfill(json=[])
+            file = root / ('static/app.html' if parsed.path == '/' else parsed.path.lstrip('/'))
+            if file.resolve().is_relative_to(root / 'static') and file.is_file():
+                return route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file)[0] or 'application/octet-stream')
+            return route.fulfill(status=404)
+        page.route('**/*', serve)
+        page.goto('http://fixture.test/')
+        host = page.locator('.page-host:not([hidden])')
+        shot = host.locator('.acc-shot').first
+        expect(shot.locator('img')).to_be_visible()
+        # Small feed card: single thumb only, no inline .acc-cmp slider, no eager view/original fetch.
+        assert shot.locator('img').get_attribute('src') == '/api/rh-preview/cmp123456789/0?size=thumb'
+        assert host.locator('.acc-cmp').count() == 0
+        assert not any('size=view' in u or '/api/result-media/' in u for u in seen), seen
+        # Clicking card opens full-size #jtLightbox with Before/After slider using ?size=view (still no original).
+        shot.click()
+        box = page.locator('#jtLightbox')
+        expect(box).to_be_visible()
+        expect(box.locator('.lb-cmp')).to_be_visible()
+        expect(box.locator('[data-lb=download-before]')).to_have_attribute('href', '/api/result-media/cmp123456789/1')
+        expect(box.locator('[data-lb=download]')).to_have_attribute('href', '/api/result-media/cmp123456789/0')
+        assert not any('/api/result-media/' in u for u in seen), seen
+        # Keyboard slider moves divider.
+        slider = box.locator('.lb-cmp-line')
+        slider.focus()
+        page.keyboard.press('ArrowRight')
+        assert slider.get_attribute('aria-valuenow') == '55'
+        # Clicking 查看原图 loads originals on demand.
+        orig_btn = box.locator('[data-lb=original]')
+        expect(orig_btn).to_be_visible()
+        orig_btn.click()
+        expect(orig_btn).to_contain_text('已显示原图')
+        assert '/api/result-media/cmp123456789/0' in seen and '/api/result-media/cmp123456789/1' in seen
+        page.keyboard.press('Escape')
+        expect(box).to_be_hidden()
+        browser.close()

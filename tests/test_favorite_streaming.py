@@ -1,4 +1,5 @@
 import http.client
+import time
 
 import pytest
 
@@ -99,7 +100,7 @@ def test_video_history_exposes_owned_thumbnail_links_without_file_bodies(panel):
         "id": jid,
         "workflow": "h3_edit_n",
         "style_id": "video",
-        "created": 100,
+        "created": time.time() - 60,
         "status": "done",
         "request_session_hash": panel._session_hash(SESSION_ID),
         "input_thumbnails": {"source_video": digest},

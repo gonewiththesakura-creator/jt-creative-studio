@@ -300,7 +300,15 @@ body.singularity .account-admin-login{margin:0;padding:8px 0;font-size:12px;colo
 #jtLightbox .lb-stage :is(img,video){display:block;max-width:calc(100vw - 144px);max-height:calc(100dvh - 124px);width:auto;height:auto;object-fit:contain;border-radius:12px;box-shadow:0 30px 80px rgba(0,0,0,.6);background:#0b0a09}
 #jtLightbox .lb-stage img{cursor:zoom-in}
 #jtLightbox .lb-stage video{cursor:default;min-width:min(480px,100%)}
-#jtLightbox .lb-bar{display:flex;align-items:center;gap:8px;cursor:default}
+#jtLightbox .lb-cmp{position:relative;display:inline-grid;max-width:calc(100vw - 144px);max-height:calc(100dvh - 124px);border-radius:12px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6);cursor:ew-resize;touch-action:none;user-select:none}
+#jtLightbox .lb-cmp img{display:block;max-width:calc(100vw - 144px);max-height:calc(100dvh - 124px);width:auto;height:auto;border-radius:0;box-shadow:none;cursor:ew-resize;pointer-events:none;-webkit-user-drag:none}
+#jtLightbox .lb-cmp .lb-cmp-a{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;clip-path:inset(0 calc(100% - var(--cmp)) 0 0)}
+#jtLightbox .lb-cmp-line{position:absolute;top:0;bottom:0;left:var(--cmp);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 10px rgba(0,0,0,.7);outline:0}
+#jtLightbox .lb-cmp-line::after{content:'↔';position:absolute;top:50%;left:50%;width:34px;height:34px;margin:-17px;border:2px solid #fff;border-radius:50%;background:rgba(12,10,8,.68);color:#fff;font:600 13px/30px system-ui,sans-serif;text-align:center}
+#jtLightbox .lb-cmp-tag{position:absolute;top:12px;padding:4px 10px;border-radius:999px;background:rgba(12,10,8,.72);border:1px solid rgba(255,236,214,.22);color:#f4eee6;font-size:12px;font-weight:600;pointer-events:none}
+#jtLightbox .lb-cmp-tl{left:12px}
+#jtLightbox .lb-cmp-tr{right:12px}
+#jtLightbox .lb-bar{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:8px;cursor:default}
 #jtLightbox .lb-btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;height:38px;padding:0 16px;border:1px solid rgba(255,236,214,.16);border-radius:999px;background:rgba(26,22,19,.9);color:#f4eee6;font:500 13px/1 inherit;text-decoration:none;cursor:pointer;transition:border-color .2s,background .2s}
 #jtLightbox .lb-btn:hover{border-color:rgba(255,190,120,.5);background:rgba(40,33,27,.95)}
 #jtLightbox .lb-btn[hidden]{display:none}
@@ -313,7 +321,7 @@ body.singularity .account-admin-login{margin:0;padding:8px 0;font-size:12px;colo
 #jtLightbox .lb-next{right:16px}
 #jtLightbox:fullscreen{padding:0;gap:0;background:#000}
 #jtLightbox:fullscreen .lb-note{display:none}
-#jtLightbox:fullscreen .lb-stage :is(img,video){max-width:100vw;max-height:100vh;border-radius:0;box-shadow:none}
+#jtLightbox:fullscreen .lb-stage :is(img,video),#jtLightbox:fullscreen .lb-cmp,#jtLightbox:fullscreen .lb-cmp img{max-width:100vw;max-height:100vh;border-radius:0;box-shadow:none}
 #jtLightbox:fullscreen .lb-stage img{cursor:zoom-out}
 #jtLightbox:fullscreen .lb-bar{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);opacity:.35;transition:opacity .2s}
 #jtLightbox:fullscreen .lb-bar:hover{opacity:1}

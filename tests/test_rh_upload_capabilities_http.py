@@ -533,7 +533,7 @@ def test_public_job_and_history_strip_provider_media_tokens_and_snapshot_media()
     owner_cookie = "jt_session=" + panel._encode_session_cookie(owner_id)
     panel._jobs["private-job"] = {
         "id": "private-job", "workflow": "image_fixture", "status": "done",
-        "generation_backend": "cloud", "created": 1,
+        "generation_backend": "cloud", "created": time.time() - 60,
         "request_session_hash": panel._session_hash(owner_id),
         "media": {"source_image": "api/legacy-media-secret.png"},
         "provider_media": {"source_image": "api/private-secret.png"},
@@ -635,7 +635,7 @@ def test_cross_session_job_history_favorite_and_media_access_is_denied():
     favorite_file.write_bytes(PNG)
     panel._jobs["owned-job"] = {
         "id": "owned-job", "workflow": "image_fixture", "status": "done",
-        "generation_backend": "cloud", "created": 1,
+        "generation_backend": "cloud", "created": time.time() - 60,
         "request_session_hash": owner_hash,
         "images": [{"url": "/api/image/owned-job/result.png", "file": "result.png"}],
     }

@@ -91,29 +91,65 @@ const LB_ICON = {
  heart:'<path d="M12 19.5s-7-4.3-7-9.3A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.2c0 5-7 9.3-7 9.3Z"/>',
  download:'<path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 19.5h14"/>',
  expand:'<path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6"/>',
+ image:'<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.4"/><path d="m4.5 17 5-5 3.5 3.5 2.5-2.5 4 4"/>',
  x:'<path d="M6 6l12 12M18 6 6 18"/>',
 };
 const lbIcon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LB_ICON[name]}</svg>`;
-let lightbox = null, lbItems = [], lbAt = 0, lbFocus = null;
+let lightbox = null, lbItems = [], lbAt = 0, lbFocus = null, lbCmp = 50, lbDrag = null;
+function lbSetCmp(wrap, at) {
+ lbCmp = Math.round(Math.max(0, Math.min(100, at)));
+ wrap.style.setProperty('--cmp', lbCmp + '%');
+ wrap.querySelector('.lb-cmp-line')?.setAttribute('aria-valuenow', lbCmp);
+}
+function lbHasOriginal(item) {
+ if (!item || item.kind === 'video') return false;
+ const afterDiff = item.full && item.full !== (item.src || item.full);
+ const beforeDiff = item.beforeSrc && item.beforeFull && item.beforeFull !== item.beforeSrc;
+ return !!(afterDiff || beforeDiff);
+}
 function lbShow() {
  const item = lbItems[lbAt], stage = lightbox.querySelector('.lb-stage');
  stage.querySelector('video')?.pause();
- const media = document.createElement(item.kind === 'video' ? 'video' : 'img');
- if (item.kind === 'video') { media.controls = true; media.playsInline = true; media.autoplay = true; media.src = item.full || item.src; }
- else {
-  media.alt = item.label || '作品'; media.src = item.src || item.full; media.title = '点击全屏';
-  // The preview shows at once; the original replaces it when it has loaded.
-  if (item.full && item.full !== media.src) { const original = new Image(); original.onload = () => { if (media.isConnected) media.src = item.full; }; original.src = item.full; }
+ const isCmp = item.kind !== 'video' && !!item.beforeSrc;
+ const afterUrl = item.showingOriginal && item.full ? item.full : (item.src || item.full);
+ const beforeUrl = item.showingOriginal && item.beforeFull ? item.beforeFull : item.beforeSrc;
+ if (isCmp) {
+  const wrap = document.createElement('div');
+  wrap.className = 'lb-cmp';
+  wrap.style.setProperty('--cmp', lbCmp + '%');
+  const afterImg = document.createElement('img');
+  afterImg.className = 'lb-cmp-b'; afterImg.alt = '精修'; afterImg.src = afterUrl;
+  const beforeImg = document.createElement('img');
+  beforeImg.className = 'lb-cmp-a'; beforeImg.alt = '原图'; beforeImg.src = beforeUrl;
+  const line = document.createElement('i');
+  line.className = 'lb-cmp-line'; line.tabIndex = 0; line.setAttribute('role', 'slider');
+  line.setAttribute('aria-label', '左右拖动，对比原图和精修'); line.setAttribute('aria-valuemin', '0'); line.setAttribute('aria-valuemax', '100'); line.setAttribute('aria-valuenow', String(lbCmp));
+  const tl = document.createElement('span'); tl.className = 'lb-cmp-tag lb-cmp-tl'; tl.textContent = '原图';
+  const tr = document.createElement('span'); tr.className = 'lb-cmp-tag lb-cmp-tr'; tr.textContent = '精修';
+  wrap.append(afterImg, beforeImg, line, tl, tr);
+  stage.replaceChildren(wrap);
+ } else {
+  const media = document.createElement(item.kind === 'video' ? 'video' : 'img');
+  if (item.kind === 'video') { media.controls = true; media.playsInline = true; media.autoplay = true; media.src = item.full || item.src; }
+  else { media.alt = item.label || '作品'; media.src = afterUrl; media.title = '点击全屏'; }
+  stage.replaceChildren(media);
  }
- stage.replaceChildren(media);
  lightbox.querySelector('.lb-note').textContent = [item.label, lbItems.length > 1 ? (lbAt + 1) + ' / ' + lbItems.length : ''].filter(Boolean).join(' · ');
- const download = lightbox.querySelector('[data-lb=download]'), fav = lightbox.querySelector('[data-lb=fav]');
+ const download = lightbox.querySelector('[data-lb=download]'), dlBefore = lightbox.querySelector('[data-lb=download-before]'), fav = lightbox.querySelector('[data-lb=fav]'), orig = lightbox.querySelector('[data-lb=original]');
  download.href = item.full || item.src;
+ download.querySelector('span').textContent = isCmp ? '下载精修图' : '下载原文件';
+ dlBefore.hidden = !isCmp;
+ if (isCmp) dlBefore.href = item.beforeFull || item.beforeSrc;
+ const canOrig = lbHasOriginal(item);
+ orig.hidden = !canOrig;
+ orig.disabled = !!item.showingOriginal;
+ orig.querySelector('span').textContent = item.showingOriginal ? '已显示原图' : '查看原图';
  fav.hidden = !item.jobId; fav.disabled = false; fav.dataset.state = item.saved ? 'saved' : ''; fav.querySelector('span').textContent = item.saved ? '已收藏' : '收藏';
  lightbox.querySelectorAll('[data-lb=prev],[data-lb=next]').forEach(button => { button.hidden = lbItems.length < 2; });
 }
 export function closeLightbox() {
  if (!lightbox || lightbox.hidden) return;
+ lbDrag = null;
  if (document.fullscreenElement === lightbox) document.exitFullscreen().catch(() => {});
  lightbox.querySelector('video')?.pause();
  lightbox.querySelector('.lb-stage').replaceChildren();
@@ -130,16 +166,38 @@ export function openLightbox({items = [], index = 0} = {}) {
   lightbox.innerHTML = `<p class="lb-note"></p><div class="lb-stage"></div>`
    + `<button type="button" class="lb-nav lb-prev" data-lb="prev" aria-label="上一个">‹</button><button type="button" class="lb-nav lb-next" data-lb="next" aria-label="下一个">›</button>`
    + `<div class="lb-bar"><button type="button" class="lb-btn" data-lb="fav">${lbIcon('heart')}<span>收藏</span></button>`
+   + `<button type="button" class="lb-btn" data-lb="original" hidden>${lbIcon('image')}<span>查看原图</span></button>`
+   + `<a class="lb-btn" data-lb="download-before" target="_blank" rel="noopener noreferrer" download hidden>${lbIcon('download')}<span>下载原图</span></a>`
    + `<a class="lb-btn" data-lb="download" target="_blank" rel="noopener noreferrer" download>${lbIcon('download')}<span>下载原文件</span></a>`
    + `<button type="button" class="lb-btn" data-lb="full">${lbIcon('expand')}<span>全屏</span></button>`
    + `<button type="button" class="lb-btn" data-lb="close">${lbIcon('x')}<span>关闭</span></button></div>`;
   document.body.append(lightbox);
   const fullscreen = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else lightbox.requestFullscreen?.().catch(() => {}); };
+  const slide = (wrap, x) => { const rect = wrap.getBoundingClientRect(); if (rect.width) lbSetCmp(wrap, (x - rect.left) / rect.width * 100); };
+  lightbox.addEventListener('pointerdown', event => {
+   const wrap = event.target.closest?.('.lb-cmp');
+   if (!wrap || event.button > 0) return;
+   lbDrag = wrap;
+   wrap.setPointerCapture?.(event.pointerId);
+   event.preventDefault();
+   slide(wrap, event.clientX);
+  });
+  lightbox.addEventListener('pointermove', event => { if (lbDrag?.isConnected) slide(lbDrag, event.clientX); else lbDrag = null; });
+  for (const type of ['pointerup', 'pointercancel']) lightbox.addEventListener(type, () => { lbDrag = null; });
   lightbox.addEventListener('click', event => {
    const action = event.target.closest('[data-lb]')?.dataset.lb;
    if (action === 'close') closeLightbox();
    else if (action === 'full') fullscreen();
    else if (action === 'prev' || action === 'next') { lbAt = (lbAt + (action === 'next' ? 1 : lbItems.length - 1)) % lbItems.length; lbShow(); }
+   else if (action === 'original') {
+    const item = lbItems[lbAt], btn = lightbox.querySelector('[data-lb=original]');
+    if (!item || item.showingOriginal || btn.disabled) return;
+    btn.disabled = true; btn.querySelector('span').textContent = '加载原图中…';
+    const urls = [item.full, item.beforeSrc ? item.beforeFull : ''].filter(Boolean);
+    Promise.all(urls.map(url => new Promise((res, rej) => { const im = new Image(); im.onload = res; im.onerror = rej; im.src = url; })))
+     .then(() => { item.showingOriginal = true; if (lbItems[lbAt] === item) lbShow(); },
+      () => { if (lbItems[lbAt] === item) { btn.disabled = false; btn.querySelector('span').textContent = '查看原图'; } toast('原图加载失败，可直接点击下载原文件', true); });
+   }
    else if (action === 'fav') {
     const item = lbItems[lbAt], button = lightbox.querySelector('[data-lb=fav]');
     if (item.saved || button.disabled) return;
@@ -148,6 +206,7 @@ export function openLightbox({items = [], index = 0} = {}) {
      error => toast(error.message, true)).finally(() => { button.disabled = false; });
    }
    else if (action) return;
+   else if (event.target.closest('.lb-cmp')) return;
    else if (event.target.matches('.lb-stage img')) fullscreen();
    else if (!event.target.closest('video')) closeLightbox(); // the backdrop
   });
@@ -155,12 +214,18 @@ export function openLightbox({items = [], index = 0} = {}) {
   addEventListener('keydown', event => {
    if (lightbox.hidden) return;
    if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); closeLightbox(); }
+   else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && document.activeElement?.classList?.contains('lb-cmp-line')) {
+    event.preventDefault(); event.stopImmediatePropagation();
+    const wrap = document.activeElement.closest('.lb-cmp');
+    if (wrap) lbSetCmp(wrap, lbCmp + (event.key === 'ArrowLeft' ? -5 : 5));
+   }
    else if (lbItems.length > 1 && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
     lbAt = (lbAt + (event.key === 'ArrowRight' ? 1 : lbItems.length - 1)) % lbItems.length; lbShow();
    }
   }, true);
   addEventListener('jt:route', closeLightbox);
  }
+ lbCmp = 50;
  lbAt = Math.max(0, Math.min(lbItems.length - 1, Number(index) || 0));
  lbFocus = document.activeElement?.shadowRoot?.activeElement || document.activeElement;
  lbShow();

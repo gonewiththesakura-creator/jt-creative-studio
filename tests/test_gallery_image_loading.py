@@ -254,10 +254,11 @@ def test_packaged_creator_results_fit_full_image_and_preserve_gallery_loading(tm
             first=stream.locator('.acc-shot').first
             first.evaluate("el=>el.scrollIntoView({block:'start'})")
             first.get_by_role('button',name='放大查看',exact=True).click()
-            assert_image_uncropped(host.locator('.acc-viewer img'),'selected-'+str(width))
-            expect(host.locator('.acc-viewer a[download]')).to_have_attribute('href',images[0]['url'])
+            # 2026-11-21: creator feed opens the unified shell lightbox (#jtLightbox) with view preview.
+            assert_image_uncropped(page.locator('#jtLightbox .lb-stage img'),'selected-'+str(width))
+            expect(page.locator('#jtLightbox [data-lb=download]')).to_have_attribute('href',images[0]['url'])
             page.keyboard.press('Escape')
-            expect(host.locator('.acc-viewer')).to_be_hidden()
+            expect(page.locator('#jtLightbox')).to_be_hidden()
         page.set_viewport_size({'width':1440,'height':900})
         page.locator('body > .app-shell > .topbar #histOpen').click()
         host.get_by_role('button',name='查看图片',exact=True).click()
@@ -279,7 +280,10 @@ def test_packaged_creator_results_fit_full_image_and_preserve_gallery_loading(tm
                 if path.startswith('/api/rh-preview/'):
                     assert method=='GET' and url in allowed_previews, (method,url)
                     previews[url]+=1
-            assert set(previews)==allowed_previews, previews
+            # 2026-11-21: feed cards load lightweight ?size=thumb only; unselected ?size=view previews stay unfetched.
+            expected_thumbs={'http://fixture.test'+image['thumb_url'] for image in images}
+            assert expected_thumbs.issubset(set(previews)), previews
+            assert 'http://fixture.test'+images[0]['preview_url'] in previews, previews
             return previews
 
         image=history.locator('.gallery-result-image')

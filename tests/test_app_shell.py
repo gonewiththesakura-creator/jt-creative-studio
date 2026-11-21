@@ -75,7 +75,9 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                         'RH_KEY',
                         # 2026-11-20: background preview download limits and state (test_stocking_preview_regression).
                         'PREVIEW_SOURCE_TIMEOUT','PREVIEW_REQUEST_WAIT','PREVIEW_FETCH_LIMIT','PREVIEW_OWNER_PENDING_LIMIT',
-                        '_preview_fetch_lock','_preview_fetches','_preview_fetch_slots','STOCKING_FALLBACK_LABEL'}
+                        '_preview_fetch_lock','_preview_fetches','_preview_fetch_slots','STOCKING_FALLBACK_LABEL',
+                        # 2026-11-21: 24h site-wide history window and 100-item favorites cap with auto-eviction.
+                        'HISTORY_RETENTION_SECONDS','MAX_FAVORITES'}
         tree.body=[n for n in tree.body if not (
             isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in queue_functions) and not (
             isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in

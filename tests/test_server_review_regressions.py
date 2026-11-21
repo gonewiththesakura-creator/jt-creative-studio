@@ -293,13 +293,14 @@ def test_legacy_session_cookie_is_accepted_once_and_refreshed(panel, monkeypatch
 def test_jobs_history_filters_owner_before_applying_limit(panel):
     owner_hash = panel._session_hash(SESSION_ID)
     foreign_hash = panel._session_hash("foreign-review-session-1234567890")
+    now = time.time()
     panel._jobs = {
         f"foreign-{index}": {
             "id": f"foreign-{index}",
             "workflow": "anima02",
             "style_id": "sketch",
             "status": "done",
-            "created": 10_000 + index,
+            "created": now - 100 + index,
             "request_session_hash": foreign_hash,
         }
         for index in range(20)
@@ -309,7 +310,7 @@ def test_jobs_history_filters_owner_before_applying_limit(panel):
         "workflow": "anima02",
         "style_id": "sketch",
         "status": "done",
-        "created": 1,
+        "created": now - 1000,
         "request_session_hash": owner_hash,
     }
 

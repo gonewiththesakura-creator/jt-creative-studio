@@ -135,7 +135,8 @@ MAX_REQUESTS_PER_CONNECTION = 1
 MAX_LARGE_REQUESTS = 2
 LARGE_REQUEST_THRESHOLD = 1024 * 1024
 REALISM_HISTORY_LIMIT = 50
-MAX_FAVORITES = 200
+HISTORY_RETENTION_SECONDS = 24 * 60 * 60
+MAX_FAVORITES = 100
 UPLOAD_CAPABILITY_TTL = 24 * 60 * 60
 SESSION_COOKIE_TTL = 365 * 24 * 60 * 60
 SESSION_COOKIE_REFRESH_AFTER = 30 * 24 * 60 * 60
@@ -1351,9 +1352,12 @@ LIBRARY_SCOPES = ("creator", "realism", "video")
 
 
 def owned_history_sources(session_id):
-    """Jobs the caller owns and still sees in a history list. Caller holds _lock_jobs."""
+    """Jobs the caller owns and still sees in a history list (within 24h for finished jobs). Caller holds _lock_jobs."""
+    cutoff = time.time() - HISTORY_RETENTION_SECONDS
     return [src for src in _jobs.values()
             if session_owns_record(session_id, src)
+            and (src.get('status') in ('queued', 'running', 'recovering')
+                 or float(src.get('created') or 0) >= cutoff)
             and not (src.get('style_id') in ('video', 'realism') and src.get('history_cleared')
                      and video_ui_terminal(src))
             and not creator_record_cleared(src)]
@@ -4432,9 +4436,11 @@ def video_queue_snapshot(session_id, page='video'):
         positions = {j['id']: i + 1 for i, j in enumerate(waiting)}
         own = [j for j in _jobs.values() if j.get('style_id') == page and session_owns_record(session_id, j)
                and not (j.get('task_cleared') and video_ui_terminal(j))]
+        cutoff = time.time() - HISTORY_RETENTION_SECONDS
         active = sorted((j for j in own if j.get('status') in ('queued', 'running', 'recovering')),
                         key=lambda j: (j.get('status') == 'queued', positions.get(j['id'], 0), j['created']))
-        recent = sorted((j for j in own if j.get('status') not in ('queued', 'running', 'recovering')),
+        recent = sorted((j for j in own if j.get('status') not in ('queued', 'running', 'recovering')
+                         and float(j.get('created') or 0) >= cutoff),
                         key=lambda j: j['created'], reverse=True)[:20]
         rows = []
         for j in active + recent:
@@ -5378,7 +5384,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with _lock_jobs:
                 items = [public_favorite(item) for item in sorted(
                     _favorites.values(), key=lambda x: x.get("created", 0), reverse=True)
-                    if session_owns_record(session_id, item, "owner_session_hash")]
+                    if session_owns_record(session_id, item, "owner_session_hash")][:MAX_FAVORITES]
             self._send(200, json.dumps(items, ensure_ascii=False).encode())
         elif path.startswith("/api/favorite-preview/"):
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
@@ -5487,10 +5493,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, b'{"error":"invalid library scope"}')
             session_id, _ = self._upload_session(create=False)
             with _lock_jobs:
+                owned_favs = sorted(
+                    (item for item in _favorites.values()
+                     if session_owns_record(session_id, item, "owner_session_hash")),
+                    key=lambda x: x.get("created", 0), reverse=True)[:MAX_FAVORITES]
                 body = {"history": len(scoped_history_jobs(owned_history_sources(session_id), scope, limit=None)),
-                        "favorites": sum(1 for item in _favorites.values()
-                                         if session_owns_record(session_id, item, "owner_session_hash")
-                                         and favorite_in_scope(item, scope))}
+                        "favorites": sum(1 for item in owned_favs if favorite_in_scope(item, scope))}
             self._send(200, json.dumps(body).encode())
         elif path == "/api/jobs":
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
@@ -6407,22 +6415,37 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 dest = FAVORITES_DIR / f"{fid}{suffix}"
                 video_mimes = {'.mp4':'video/mp4','.mov':'video/quicktime','.webm':'video/webm','.avi':'video/x-msvideo','.mkv':'video/x-matroska'}
                 if im.get('remote') and suffix in video_mimes:
-                    with _lock_jobs:
-                        if sum(session_owns_record(session_id,f,'owner_session_hash') for f in _favorites.values()) >= MAX_FAVORITES:
-                            return self._send(409, json.dumps({'error':'收藏数量已达上限，请先整理已有收藏'},ensure_ascii=False).encode())
+                    owner_hash = _session_hash(session_id)
                     fav = {'id':fid,'created':time.time(),'job_id':jid,'image_index':idx,
                            'image_url':f'/api/favorite-image/{fid}', 'original_url':im['url'],
                            'image_path':str(dest), 'favorite_media_type':video_mimes[suffix],
-                           'owner_session_hash':_session_hash(session_id), 'archive_status':'saving',
+                           'owner_session_hash':owner_hash, 'archive_status':'saving',
                            'prompt':job.get('prompt',''), 'style_id':job.get('style_id'),
                            'selection_snapshot':job.get('selection_snapshot') or {}}
                     with _lock_jobs:
-                        # Never evict an existing favorite for a pending archive.
                         _favorites[fid] = fav
+                        ordered = sorted(
+                            (item for item in _favorites.values()
+                             if str(item.get("owner_session_hash") or "") == str(owner_hash)),
+                            key=lambda item: item.get("created", 0), reverse=True)
+                        evicted = ordered[MAX_FAVORITES:]
+                        for old in evicted:
+                            _favorites.pop(old.get("id"), None)
                         try: save_favorites()
                         except Exception:
                             _favorites.pop(fid,None)
+                            for old in evicted:
+                                if old.get("id"): _favorites[old["id"]] = old
                             raise
+                        for old in evicted:
+                            try:
+                                safe_child_path(FAVORITES_DIR, pathlib.Path(old.get("image_path", ""))).unlink(missing_ok=True)
+                            except (ValueError, OSError):
+                                pass
+                            try:
+                                safe_child_path(FAVORITES_DIR, f"{old.get('id')}_preview.jpg").unlink(missing_ok=True)
+                            except (ValueError, OSError):
+                                pass
                     return self._send(202, json.dumps(public_favorite(fav),ensure_ascii=False).encode())
                 try:
                     if im.get("remote"):

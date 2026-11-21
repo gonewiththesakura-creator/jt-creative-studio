@@ -1,4 +1,5 @@
 import json
+import time
 from urllib.parse import quote
 from test_server_review_regressions import panel, running_server, json_request, session_cookie, SESSION_ID
 
@@ -25,8 +26,9 @@ def test_video_favorite_returns_before_download_retries_and_preserves_ownership(
 
 def test_video_history_paginates_including_retired_workflows(panel):
     owner=panel._session_hash(SESSION_ID)
-    panel._jobs={str(i):{'id':str(i),'style_id':'video','workflow':'retired-workflow','created':100,'request_session_hash':owner,'status':'done'} for i in range(31)}
-    panel._jobs['other']={'id':'other','created':999,'workflow':'h3_edit_n','style_id':'video','request_session_hash':'someone-else'}
+    now=int(time.time())-60
+    panel._jobs={str(i):{'id':str(i),'style_id':'video','workflow':'retired-workflow','created':now,'request_session_hash':owner,'status':'done'} for i in range(31)}
+    panel._jobs['other']={'id':'other','created':now+10,'workflow':'h3_edit_n','style_id':'video','request_session_hash':'someone-else'}
     with running_server(panel) as httpd:
         status,first,_=json_request(httpd,'GET','/api/jobs?scope=video&limit=20',cookie=session_cookie(panel))
         assert status==200 and len(first)==20

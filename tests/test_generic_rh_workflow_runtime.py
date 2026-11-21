@@ -641,7 +641,7 @@ def test_json_limit_preserves_existing_sixty_megabyte_video_upload_contract():
 
 
 def test_favorites_are_deduplicated_and_bounded():
-    assert server.MAX_FAVORITES == 200
+    assert server.MAX_FAVORITES == 100
     source = Path(server.__file__).read_text(encoding="utf-8")
     assert "existing_favorite" in source
     assert "prune_favorites" in source

@@ -82,14 +82,7 @@
 .acc-shot-tl{position:absolute;left:8px;top:8px}
 .acc-shot.pending,.acc-shot.failed{aspect-ratio:3/4;cursor:default;background:radial-gradient(ellipse at 50% 40%,rgba(255,150,70,.12),transparent 70%),#14110e}
 .acc-shot.failed{border-color:rgba(255,125,110,.3)}
-.acc-cmp{cursor:ew-resize;touch-action:pan-y;user-select:none}
-.acc-cmp img{pointer-events:none;-webkit-user-drag:none}
-.acc-shot .acc-cmp-a{position:absolute;inset:0;height:100%;object-fit:cover;clip-path:inset(0 calc(100% - var(--cmp)) 0 0)}
-.acc-cmp-line{position:absolute;top:0;bottom:0;left:var(--cmp);width:2px;margin-left:-1px;background:#fff;box-shadow:0 0 8px rgba(0,0,0,.6)}
-.acc-cmp-line:after{content:'';position:absolute;top:50%;left:50%;width:28px;height:28px;margin:-16px;border:2px solid #fff;border-radius:50%;background:rgba(0,0,0,.4)}
-.acc-cmp .acc-tag{position:absolute;top:8px;pointer-events:none;background:rgba(20,17,14,.72)}
-.acc-cmp-tr{right:8px}
-.acc-cmp a.acc-tag{pointer-events:auto;color:var(--text);text-decoration:none}
+.acc-cmp-tr{position:absolute;top:8px;right:8px;pointer-events:none;background:rgba(20,17,14,.76)}
 .acc-prog{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:10px;padding:0 14px;text-align:center;font-size:13px;color:var(--text-2)}
 .acc-prog b{font:500 22px/1 var(--mono);color:var(--text)}
 .acc-prog small{color:var(--text-3);font-size:12px}
@@ -99,10 +92,6 @@
 .acc-emptybox .acc-ic{width:34px;height:34px}
 .acc-emptybox h3{margin:6px 0 0;color:var(--text);font:500 16px var(--serif)}
 .acc-emptybox p{margin:0;font-size:13px}
-.acc-viewer{position:fixed;inset:0;z-index:40;display:grid;place-items:center;padding:40px 24px 90px;background:rgba(6,5,4,.88);backdrop-filter:blur(10px);cursor:zoom-out}
-.acc-viewer[hidden]{display:none}
-.acc-viewer img{display:block;width:auto;height:auto;max-width:min(100%,calc(100vw - 48px));max-height:calc(100dvh - 130px);object-fit:contain;border-radius:12px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
-.acc-viewer-bar{position:absolute;left:50%;bottom:28px;transform:translateX(-50%);display:flex;gap:8px}
 
 /* Composer */
 .acc-creator .acc-c-head{display:flex;align-items:center;gap:8px;padding:2px 0 0}

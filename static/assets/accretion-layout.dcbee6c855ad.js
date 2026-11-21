@@ -4,7 +4,7 @@
 // code keeps its own elements, ids and handlers. Values change only through the
 // same input/change events a person would fire, or a click on an existing button.
 import {accountFetch} from "/static/assets/api.e4581fedd51a.js";
-import {addFavorite, fetchPrompt, openLightbox, sendImageTo, toast} from "/static/assets/media-actions.0a82ff6d633e.js";
+import {addFavorite, fetchPrompt, openLightbox, sendImageTo, toast} from "/static/assets/media-actions.963c46b5a22f.js";
 
 const PATHS = {
  shuffle:'<path d="M4 7h3.2c4.3 0 5.3 10 9.6 10H20"/><path d="M4 17h3.2c1.6 0 2.7-1.4 3.6-3.2M13.2 10.2C14.1 8.4 15.2 7 16.8 7H20"/><path d="m17.5 4.5 2.5 2.5-2.5 2.5M17.5 14.5l2.5 2.5-2.5 2.5"/>',
@@ -562,19 +562,9 @@ function feed(root, body, {reuse, engineButton}) {
  root.querySelector('.preview-stage').append(box);
  const groupsBox = box.querySelector('.acc-groups');
  mirrorHole(root, box.querySelector('.acc-hole'));
- const viewer = el('div', 'acc-viewer');
- viewer.hidden = true;
- viewer.innerHTML = `<img alt=""><div class="acc-viewer-bar"><a class="acc-shot-btn" download title="下载原文件">${icon('download')}<span>下载</span></a><button type="button" class="acc-shot-btn" data-fullscreen>${icon('expand')}<span>全屏</span></button><button type="button" class="acc-shot-btn" data-close>${icon('x')}<span>关闭</span></button></div>`;
- body.append(viewer);
- const closeViewer = () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); viewer.hidden = true; viewer.querySelector('img').removeAttribute('src'); };
- viewer.addEventListener('click', event => {
-  if (event.target.closest('[data-fullscreen]')) { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); else viewer.requestFullscreen?.().catch(() => {}); return; }
-  if (!event.target.closest('a')) closeViewer();
- });
  // 2026-11-12: the banner stays at the top as a slim bar once the stream scrolls.
  const hero = box.querySelector('.acc-feed-hero');
  box.addEventListener('scroll', () => hero.classList.toggle('compact', box.scrollTop > 24), {passive: true});
- addEventListener('keydown', event => { if (event.key === 'Escape' && !viewer.hidden) closeViewer(); });
 
  let jobs = [], source = remember('jt-feed-src') || 'all', timer = 0, loading = false, again = false;
  // Pictures the server confirmed gone (expired files), pictures that still fail after retries
@@ -614,30 +604,29 @@ function feed(root, body, {reuse, engineButton}) {
  }
  function shot(job, image, index) {
   const ratio = job.width && job.height ? `aspect-ratio:${job.width}/${job.height}` : '';
-  const full = image.url || image.preview_url, src = image.preview_url || image.url;
-  if (broken.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片已失效</span><small>原文件已过期或被清理</small></div></figure>`;
-   if (flaky.has(src)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>尚未确认原文件失效，可稍后重新加载</small><button type="button" class="acc-ghost" data-reload="${esc(src)}">${icon('refresh')}重新加载</button></div></figure>`;
-  return `<figure class="acc-shot" data-open="${esc(src)}" data-full="${esc(full)}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(image.stage_label || '结果 ' + (index + 1))}" src="${esc(src)}">`
+  const thumb = image.thumb_url || image.preview_url || image.url;
+  const view = image.preview_url || image.url;
+  const full = image.url || view;
+  if (broken.has(thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片已失效</span><small>原文件已过期或被清理</small></div></figure>`;
+  if (flaky.has(thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>尚未确认原文件失效，可稍后重新加载</small><button type="button" class="acc-ghost" data-reload="${esc(thumb)}">${icon('refresh')}重新加载</button></div></figure>`;
+  return `<figure class="acc-shot" data-open="${esc(view)}" data-full="${esc(full)}" data-job="${esc(job.id || '')}" data-index="${index}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(image.stage_label || '结果 ' + (index + 1))}" src="${esc(thumb)}">`
    + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(full)}" download title="下载原文件" aria-label="下载原文件">${icon('download')}</a>`
    + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(job.id)}" data-index="${index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`
-     + `<button type="button" class="acc-shot-btn icon" data-send="/realism" data-full="${esc(full)}" data-src="${esc(src)}" title="送去图片编辑" aria-label="送去图片编辑">${icon('edit')}</button>`
-     + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(full)}" data-src="${esc(src)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
-   + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(src)}" data-full="${esc(full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
+     + `<button type="button" class="acc-shot-btn icon" data-send="/realism" data-full="${esc(full)}" data-src="${esc(view)}" title="送去图片编辑" aria-label="送去图片编辑">${icon('edit')}</button>`
+     + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(full)}" data-src="${esc(view)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
+   + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(view)}" data-full="${esc(full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
  }
- // 2026-11-20 (owner request): a stocking 精修 picture and its 原图 show as one picture with a
- // divider dragged left/right (原图 on the left). Either side failing falls back to two cards.
- const splits = new Map();
+ // 2026-11-21: small feed cards stay fast (single refined thumbnail); clicking opens the full-size
+ // shell lightbox with interactive Before/After drag compare.
  function compareShot(job, after, index, before, other) {
-  const a = after.preview_url || after.url, b = before.preview_url || before.url;
-  if ([a, b].some(src => broken.has(src) || flaky.has(src))) return shot(job, after, index) + shot(job, before, other);
-  const key = job.id + ':' + index, at = splits.get(key) ?? 50;
-  // The 原图 label is also its download (always visible, also on phones); the bar keeps 精修's.
+  const at = after.thumb_url || after.preview_url || after.url;
+  const bt = before.thumb_url || before.preview_url || before.url;
+  if ([at, bt].some(src => broken.has(src) || flaky.has(src))) return shot(job, after, index) + shot(job, before, other);
+  const bv = before.preview_url || before.url, bf = before.url || bv;
   return shot(job, after, index)
-   .replace('<figure class="acc-shot"', `<figure class="acc-shot acc-cmp" data-split="${esc(key)}" style="--cmp:${at}%"`)
+   .replace('<figure class="acc-shot"', `<figure class="acc-shot" data-before="${esc(bv)}" data-before-full="${esc(bf)}"`)
    .replace('title="下载原文件" aria-label="下载原文件"', 'title="下载精修图" aria-label="下载精修图"')
-   .replace('<div class="acc-shot-bar">', () => `<img class="acc-art acc-cmp-a" loading="lazy" decoding="async" alt="${esc(before.stage_label || '原图')}" src="${esc(b)}">`
-    + `<i class="acc-cmp-line" role="slider" tabindex="0" aria-label="左右拖动，对比原图和精修" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${at}"></i>`
-    + `<a class="acc-tag acc-shot-tl" href="${esc(before.url || b)}" download title="下载原图">${icon('download')}原图</a><span class="acc-tag acc-cmp-tr">精修</span><div class="acc-shot-bar">`);
+   .replace('<div class="acc-shot-bar">', `<span class="acc-tag acc-cmp-tr">精修 · 对比</span><div class="acc-shot-bar">`);
  }
  function pendingShot(ratio, pct, note) {
   return `<div class="acc-shot pending" style="${ratio}"><div class="acc-prog"><b>${pct > 0 ? Math.round(pct) + '%' : '排队中'}</b><div class="acc-bar"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%"></i></div>${note ? `<small>${esc(note)}</small>` : ''}</div></div>`;
@@ -687,7 +676,7 @@ function feed(root, body, {reuse, engineButton}) {
    } else {
     const images = (job.images || []).filter(image => image && (image.url || image.preview_url));
     if (!images.length) continue;
-    clearable = images.every(image => broken.has(image.preview_url || image.url));
+    clearable = images.every(image => broken.has(image.thumb_url || image.preview_url || image.url));
     const shown = new Set();
     items = images.map((image, i) => {
      if (shown.has(i)) return '';
@@ -738,7 +727,6 @@ function feed(root, body, {reuse, engineButton}) {
  box.addEventListener('click', event => {
   const target = event.target.closest('[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
-  if (event.target.closest('.acc-cmp') && !event.target.closest('.acc-shot-bar')) return;  // a tap moves the divider
   if (target.dataset.reload) { flaky.delete(target.dataset.reload); reloaded.delete(target.dataset.reload); return void render(); }
   if (target.dataset.dismiss) return void dismiss([target.dataset.dismiss], target);
   if (target.dataset.dismissAll !== undefined) return void dismiss(stale, target);
@@ -762,35 +750,21 @@ function feed(root, body, {reuse, engineButton}) {
     .then(() => toast(target.dataset.send === '/video' ? '图片已放进视频页的图片输入' : '图片已放进图片编辑的输入'), error => toast(error.message, true))
     .finally(() => delete target.dataset.state);
   }
-  else if (target.dataset.open) { const img = viewer.querySelector('img'); img.src = target.dataset.open; viewer.querySelector('a').href = target.dataset.full || target.dataset.open; viewer.hidden = false; viewer.querySelector('[data-close]').focus(); }
+  else if (target.dataset.open) {
+   const fig = target.closest('.acc-shot');
+   const figs = [...(fig?.closest('.acc-group')?.querySelectorAll('.acc-shot[data-open]') || (fig ? [fig] : []))];
+   openLightbox({
+    items: figs.map(node => ({
+     kind: 'image', src: node.dataset.open, full: node.dataset.full || node.dataset.open,
+     beforeSrc: node.dataset.before || '', beforeFull: node.dataset.beforeFull || '',
+     jobId: node.dataset.job || '', index: Number(node.dataset.index) || 0,
+     label: node.dataset.before ? '左右拖动对比 · 原图 / 精修' : ''
+    })),
+    index: Math.max(0, figs.indexOf(fig))
+   });
+  }
  });
  box.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.matches('.acc-shot[data-open]')) event.target.click(); });
- // Compare divider: mouse press jumps and drags; touch drags sideways only (vertical swipes keep
- // scrolling, see touch-action in accretion.css); arrow keys on the handle step by 5%.
- let dragging = null;
- const split = (figure, at) => {
-  at = Math.round(Math.max(0, Math.min(100, at)));
-  splits.set(figure.dataset.split, at);
-  figure.style.setProperty('--cmp', at + '%');
-  figure.querySelector('.acc-cmp-line')?.setAttribute('aria-valuenow', at);
- };
- const slide = (figure, x) => { const rect = figure.getBoundingClientRect(); if (rect.width) split(figure, (x - rect.left) / rect.width * 100); };
- box.addEventListener('pointerdown', event => {
-  const figure = event.target.closest?.('.acc-cmp');
-  if (!figure || event.target.closest('.acc-shot-bar, a') || event.button > 0) return;
-  dragging = figure;
-  figure.setPointerCapture?.(event.pointerId);
-  if (event.pointerType === 'mouse') { event.preventDefault(); slide(figure, event.clientX); }
- });
- box.addEventListener('pointermove', event => { if (dragging?.isConnected) slide(dragging, event.clientX); else dragging = null; });
- for (const type of ['pointerup', 'pointercancel']) box.addEventListener(type, () => { dragging = null; });
- box.addEventListener('keydown', event => {
-  const line = event.target.closest?.('.acc-cmp-line');
-  if (!line || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
-  event.preventDefault();
-  const figure = line.closest('.acc-cmp');
-  split(figure, (splits.get(figure.dataset.split) ?? 50) + (event.key === 'ArrowLeft' ? -5 : 5));
- });
  addEventListener('jt:feed-src', event => { source = event.detail; render(); });
  // Reload when a channel finishes or starts, and when the page shows again.
  let last = JSON.stringify(busy());
