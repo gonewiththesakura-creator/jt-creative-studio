@@ -17,16 +17,18 @@ Supports 6 independent thickness (denier) options:
   - 50d     : 50D semi-opaque velvet tights with subtle stretched knee warmth.
   - 80d     : 80D opaque thick matte velvet tights with rich microfiber texture.
 
-Pipeline (V8.1 — Qwen 2.1 Macro 1536 + SAM Stocking-Only Hard Mask Composite):
+Pipeline (V8.2 — Qwen 2.1 Macro 1536 + SegformerB2ClothesUltra Pixel-Level Leg/Stocking Mask):
   LoadImage("8") -> Qwen 2.1 Macro 1536 (UNETLoader + CLIPLoader + VAELoader + QwenImage21Cache
   + TextEncodeQwenImage21 + KSampler("18") + VAEDecode("480"))
-  -> GroundingDINO + SAM (sam_vit_b) stocking-only mask ("stockings, pantyhose, tights")
-  -> GrowMask(-4) inward erosion -> ImageBlur(2) soft interior feather
+  -> LayerMask: SegformerB2ClothesUltra (18-class pixel-wise semantic parser: ONLY left_leg,
+     right_leg, pants = True; face/hair/upper_clothes/skirt/dress/arms/shoes = False)
+  -> GrowMask(+4) close tiny specular highlight holes -> GrowMask(-7) net -3px inward erosion
+  -> ImageBlur(2) soft interior feather
   -> ImageCompositeMasked(destination=["8", 0], source=["480", 0], resize_source=True)
   -> ImageBlend(light 0.55 / standard 0.85 / deep 1.00) -> SaveImage("91")
-  Every pixel outside the stocking mask (face, eyes, hair, clothes, garter belts, socks,
-  outlines, background) is physically copied bit-for-bit from original LoadImage("8"), making
-  anime-to-realistic style drift impossible while preserving Qwen 2.1's DSLR macro nylon weave.
+  Replaces GroundingDINO+SAM (which misfired full-body bounding boxes on certain 768x1360 poses).
+  SegFormer pixel-level softmax makes upper-body/face/hair/clothes style drift architecturally
+  impossible while cutting segmentation latency to ~3s.
 """
 
 CARRIER_WORKFLOW_ID = "1904136902449209346"
@@ -170,11 +172,11 @@ def _compose_prompt(preset_id, thickness="default", denoise_level="standard", us
     extra = str(user_prompt or "").strip()
 
     prompt = (
+        "保持<image1>原本的二次元动漫插画画风、线条、人物五官、眼神、头发、服装、腿环、鞋袜、外描边和背景100%不变，"
+        "严禁把人物、脸部或衣服变成3D或写实照片风格。"
         f"仅将<image1>中人物双腿丝袜表面{preset['material_desc']}。"
         f"厚度与透肤表现：{thick_spec['prompt']}。"
         f"{profile['detail_desc']}。"
-        "严格保持丝袜以外的所有区域（人物原本的二次元脸部五官、眼神、发型、服装、腿环配饰、鞋袜、道具、外描边线条和背景）"
-        "100%保持<image1>原本的二次元插画画风与线条完全不变，绝对不要把人物、皮肤脸部或衣服变成写实真人风格。"
     )
     if extra:
         prompt += f" 补充要求：{extra}"
@@ -253,28 +255,46 @@ def build_graph(
             "class_type": "VAEDecode",
             "inputs": {"vae": ["478", 0], "samples": ["18", 0]},
         },
-        # Hard physical stocking-only mask: face, hair, clothes, outlines, and background stay 100% original.
-        "60": {
-            "class_type": "GroundingDinoModelLoader (segment anything)",
-            "inputs": {"model_name": "GroundingDINO_SwinT_OGC (694MB)"},
-        },
-        "61": {
-            "class_type": "SAMModelLoader (segment anything)",
-            "inputs": {"model_name": "sam_vit_b (375MB)"},
-        },
-        "62": {
-            "class_type": "GroundingDinoSAMSegment (segment anything)",
+        # Pixel-wise 18-class SegformerB2ClothesUltra mask: strictly legs/stockings only
+        # (face, hair, upper_clothes, skirt, dress, arms, shoes are mutually exclusive False classes).
+        "70": {
+            "class_type": "LayerMask: SegformerB2ClothesUltra",
             "inputs": {
-                "prompt": "stockings, pantyhose, tights",
-                "threshold": 0.30,
-                "sam_model": ["61", 0],
-                "grounding_dino_model": ["60", 0],
                 "image": ["8", 0],
+                "face": False,
+                "hair": False,
+                "hat": False,
+                "sunglass": False,
+                "left_arm": False,
+                "right_arm": False,
+                "left_leg": True,
+                "right_leg": True,
+                "upper_clothes": False,
+                "skirt": False,
+                "pants": True,
+                "dress": False,
+                "belt": False,
+                "shoe": False,
+                "bag": False,
+                "scarf": False,
+                "detail_method": "VITMatte",
+                "detail_erode": 6,
+                "detail_dilate": 6,
+                "black_point": 0.15,
+                "white_point": 0.99,
+                "process_detail": False,
+                "device": "cuda",
+                "max_megapixels": 2.0,
             },
+        },
+        # Morphological close (+4 then -7 = net -3px inward) fills tiny highlight gaps while protecting edges.
+        "71": {
+            "class_type": "GrowMask",
+            "inputs": {"mask": ["70", 1], "expand": 4, "tapered_corners": True},
         },
         "63": {
             "class_type": "GrowMask",
-            "inputs": {"mask": ["62", 1], "expand": -4, "tapered_corners": True},
+            "inputs": {"mask": ["71", 0], "expand": -7, "tapered_corners": True},
         },
         "64": {
             "class_type": "MaskToImage",

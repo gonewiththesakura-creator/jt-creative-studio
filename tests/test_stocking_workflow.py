@@ -36,16 +36,19 @@ def test_stocking_graph_all_combinations_valid():
                     assert thickness.upper() in g["484"]["inputs"]["prompt"]
                 assert g["18"]["class_type"] == "KSampler" and g["18"]["inputs"]["steps"] == profile["steps"]
                 assert g["480"]["class_type"] == "VAEDecode"
-                # Hard physical SAM stocking-only mask composite onto untouched original LoadImage("8").
-                assert g["62"]["class_type"] == "GroundingDinoSAMSegment (segment anything)"
-                assert g["63"]["class_type"] == "GrowMask" and g["63"]["inputs"]["expand"] == -4
+                # Pixel-wise SegformerB2ClothesUltra stocking/leg-only mask composite onto original LoadImage("8").
+                assert g["70"]["class_type"] == "LayerMask: SegformerB2ClothesUltra"
+                assert g["70"]["inputs"]["left_leg"] is True and g["70"]["inputs"]["right_leg"] is True and g["70"]["inputs"]["pants"] is True
+                assert g["70"]["inputs"]["face"] is False and g["70"]["inputs"]["hair"] is False and g["70"]["inputs"]["upper_clothes"] is False and g["70"]["inputs"]["skirt"] is False
+                assert g["71"]["class_type"] == "GrowMask" and g["71"]["inputs"]["expand"] == 4
+                assert g["63"]["class_type"] == "GrowMask" and g["63"]["inputs"]["expand"] == -7
                 assert g["67"]["class_type"] == "ImageCompositeMasked"
                 assert g["67"]["inputs"]["destination"] == ["8", 0] and g["67"]["inputs"]["source"] == ["480", 0]
                 assert g["67"]["inputs"]["resize_source"] is True
                 assert g["68"]["class_type"] == "ImageBlend"
                 assert g["68"]["inputs"]["blend_factor"] == stocking_workflow.BLEND_FACTORS[level]
                 assert g["91"]["class_type"] == "SaveImage" and g["91"]["inputs"]["images"] == ["68", 0]
-                assert not any(n["class_type"] == "FaceDetailer" for n in g.values())
+                assert not any(n["class_type"] in ("GroundingDinoSAMSegment (segment anything)", "FaceDetailer") for n in g.values())
                 for nid, node in g.items():
                     for k, val in node["inputs"].items():
                         if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
