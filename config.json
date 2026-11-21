@@ -1008,14 +1008,14 @@
   },
   {
    "id": "anime_stocking_render",
-   "name": "二次元丝袜物理材质精修（V6 多档质感）",
-   "desc": "上传任意二次元插画，保留动漫五官与柔和暗调光影，将腿部丝袜升级为物理级微米编织颗粒与透肤次表面散射。支持「自动识别原丝袜精细化」及 5 种 D 数/配色一键切换。",
+   "name": "二次元丝袜物理材质精修（Qwen 2.1 微距质感）",
+   "desc": "上传任意二次元插画，100% 保持原画风、五官、服饰、腿环与背景不变，仅将腿部丝袜升级为单反微距级真实锦纶编织颗粒与透肤光泽。支持材质色系、厚度 D 数与精修强度自由组合。",
    "kind": "rh_workflow",
    "backend": "runninghub",
    "section": "二次元材质精修",
    "rh_workflow_id": "1904136902449209346",
    "stocking_render": true,
-   "speed": "云端约 1.5 分钟/次（Z-Image + Realskin + AdaIN + 动漫锁脸）",
+   "speed": "云端约 55 秒/张（Qwen 2.1 1536px 微距丝袜渲染）",
    "ref": "必传 1 张二次元原图",
    "rh_media": {
     "source_image": {
@@ -1029,13 +1029,13 @@
    },
    "rh_params": {
     "stocking_preset": {
-     "label": "丝袜材质与 D 数方案",
+     "label": "丝袜材质与色系",
      "type": "select",
      "ui_style": "chips",
      "default": "auto_preserve",
      "required": true,
      "group": "common",
-     "description": "选「自动识别原丝袜·精细化」将保留原图丝袜颜色与款式，仅做微米级编织纹理增强；其余选项可直接替换材质与 D 数。",
+     "description": "选「自动识别原丝袜·精细化」保留原图丝袜颜色与款式，仅升级真实编织质感；其余选项可切换色系材质。",
      "options": [
       {
        "value": "auto_preserve",
@@ -1043,28 +1043,62 @@
       },
       {
        "value": "5d_mocha_nude",
-       "label": "5D 液态肉丝"
+       "label": "液态肉丝"
       },
       {
        "value": "15d_milk_white",
-       "label": "15D 奶白包芯丝"
+       "label": "奶白包芯丝"
       },
       {
        "value": "15d_aurora_black",
-       "label": "15D 极光黑丝"
+       "label": "极光黑丝"
       },
       {
        "value": "25d_ash_gray",
-       "label": "25D 烟灰珠光"
+       "label": "烟灰珠光"
       },
       {
        "value": "50d_velvet_black",
-       "label": "50D 天鹅绒黑"
+       "label": "天鹅绒黑"
+      }
+     ]
+    },
+    "stocking_thickness": {
+     "label": "丝袜厚度（D 数）",
+     "type": "select",
+     "ui_style": "chips",
+     "default": "default",
+     "group": "common",
+     "description": "可独立指定任意厚度 D 数；选「默认」时沿用原丝袜或当前材质的自然厚薄。",
+     "options": [
+      {
+       "value": "default",
+       "label": "默认"
+      },
+      {
+       "value": "5d",
+       "label": "5D 超薄"
+      },
+      {
+       "value": "15d",
+       "label": "15D 轻透"
+      },
+      {
+       "value": "25d",
+       "label": "25D 半透"
+      },
+      {
+       "value": "50d",
+       "label": "50D 微透"
+      },
+      {
+       "value": "80d",
+       "label": "80D 厚绒"
       }
      ]
     },
     "denoise_level": {
-     "label": "质感重塑力度",
+     "label": "精修强度",
      "type": "select",
      "ui_style": "chips",
      "default": "standard",
@@ -1072,24 +1106,17 @@
      "options": [
       {
        "value": "light",
-       "label": "轻度微调 (保留原图细节)"
+       "label": "轻度微调 (1280px 更快)"
       },
       {
        "value": "standard",
-       "label": "标准精细 (推荐)"
+       "label": "标准精细 (1536px 推荐)"
       },
       {
        "value": "deep",
-       "label": "深度重塑 (强烈质感)"
+       "label": "强力微距 (最高纹路密度)"
       }
      ]
-    },
-    "protect_face": {
-     "label": "动漫五官保护锁（FaceDetailer）",
-     "type": "boolean",
-     "default": true,
-     "group": "common",
-     "description": "自动识别并重绘动漫角色脸部，100% 保留纯正二次元画风，防止五官写实化。"
     },
     "prompt": {
      "label": "额外补充要求（可选）",

@@ -2798,6 +2798,69 @@ def rh_run_ai_app(job, w):
 
 def rh_run(job, jobdir, w):
     """RunningHub 后端执行：提交→轮询→下载"""
+    refine_source = job.get("stocking_refine_source")
+    if isinstance(refine_source, dict):
+        src_job_id = str(refine_source.get("job_id") or "")
+        src_im = dict(refine_source.get("image") or {})
+        job["submit_started"] = time.time()
+        job["provider_status"] = "丝袜物理材质精修 (1/1)"
+        job["progress_pct"] = 5
+        with _lock_jobs:
+            save_jobs()
+        if src_im.get("remote"):
+            req = urllib.request.Request(src_im["url"], headers={"User-Agent": "JT-Studio/1.0"})
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                raw_bytes = resp.read()
+            orig_im = dict(src_im)
+        else:
+            with _lock_jobs:
+                src_job = _jobs.get(src_job_id)
+            if not src_job:
+                raise RuntimeError("source job not found")
+            src_path = ensure_local_original(src_job, src_im)
+            raw_bytes = src_path.read_bytes()
+            jobdir.mkdir(parents=True, exist_ok=True)
+            orig_name = "orig_" + src_path.name
+            (jobdir / orig_name).write_bytes(raw_bytes)
+            orig_im = {
+                "url": f"/api/image/{job['id']}/{orig_name}",
+                "preview_url": f"/api/preview/{job['id']}/{orig_name}",
+                "file": orig_name,
+                "file_type": src_path.suffix.lstrip(".").lower() or "png",
+                "remote": False,
+            }
+        uploaded_name = rh_upload_file(raw_bytes, f"creator_refine_{job['id']}.png", ctype="image/png")
+        prefix = "JT_Creator_Stocking_Single"
+        graph = stocking_workflow.build_graph(
+            uploaded_name,
+            preset_id=str(job.get("stocking_preset") or "auto_preserve"),
+            user_prompt="",
+            protect_face=True,
+            denoise_level=str(job.get("stocking_strength") or "standard"),
+            seed=int(job.get("seed") or 42),
+            filename_prefix=prefix,
+            thickness=str(job.get("stocking_thickness") or "default"),
+        )
+        w_carrier = {"rh_workflow_id": stocking_workflow.CARRIER_WORKFLOW_ID}
+        task_id = rh_submit_stocking_graph(job, w_carrier, graph)
+        persist_provider_task(job, task_id)
+        results = _rh_wait_task(job, task_id, time.time() + 1200, 12, 88)
+        refined = _rh_results_to_images(results, task_id)
+        final = [row for row in refined if str(row.get("file") or "").startswith(prefix)] or refined
+        if not final:
+            raise RuntimeError("stocking task returned no image")
+        images = [
+            dict(final[0], stage_id="stocking_refined", stage_label="精修", compare_with=1),
+            dict(orig_im, stage_id="stocking_original", stage_label="原图", compare_with=0),
+        ]
+        job["images"] = images
+        job["provider_finished"] = time.time()
+        job["provider_status"] = "DONE"
+        job["progress_pct"] = 100
+        prewarm_remote_previews(job)
+        job["download_started"] = None
+        job["download_finished"] = time.time()
+        return images
     wfid = w.get("rh_workflow_id")
     if not wfid:
         raise RuntimeError("workflow has no rh_workflow_id")
@@ -3721,7 +3784,8 @@ def rh_build_stocking_graph(job, w):
         protect_face=bool(params.get("protect_face", True)),
         denoise_level=str(params.get("denoise_level") or "standard"),
         seed=seed,
-        filename_prefix="JT_V6_Stocking",
+        filename_prefix="JT_V8_Stocking",
+        thickness=str(params.get("stocking_thickness") or "default"),
     )
 
 
@@ -3851,6 +3915,7 @@ def _rh_stocking_refine_each(job, base_images, preset_id, w_carrier, base_seed, 
                 denoise_level=str(job.get("stocking_strength") or "standard"),
                 seed=base_seed + idx * 17,
                 filename_prefix=prefix,
+                thickness=str(job.get("stocking_thickness") or "default"),
             )
             task_id = rh_submit_stocking_graph(job, w_carrier, graph)
             task_ids.append(str(task_id))
@@ -5532,6 +5597,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "submit_started", "provider_started", "provider_finished",
                         "download_started", "download_finished", "selection_snapshot",
                         "style_id", "style_variant", "mode", "seed", "seed_mode", "prompt_mode",
+                        "stocking_preset", "stocking_thickness", "stocking_strength",
                         "sequence_mode", "sequence_seed", "stage_status", "generation_backend",
                         "seed_supported", "api_model", "api_quality", "api_fit", "api_ratio",
                         "api_dispatch_profile", "dreamapi_contract_sha256", "api_action_mode",
@@ -6490,6 +6556,82 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             finally:
                 _comfy_start_lock.release()
+        if path == "/api/stocking-generate":
+            if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
+            if _release_draining:
+                return self._send(503, json.dumps({"error": "服务正在准备更新，请稍后再提交"}, ensure_ascii=False).encode())
+            try: body = self._read_json()
+            except Exception: return self._send(400, b'{"error":"bad json"}')
+            if not isinstance(body, dict): return self._send(400, b'{"error":"bad json"}')
+            session_id = self._require_session()
+            if not session_id:
+                return
+            src_jid = str(body.get("job_id") or "").strip()
+            try: idx = _bounded_request_int(body.get("image_index"), -1)
+            except ValueError: return self._send(400, b'{"error":"bad image_index"}')
+            stocking_preset = str(body.get("stocking_preset") or "auto_preserve").strip()
+            if stocking_preset not in stocking_workflow.STOCKING_PRESETS:
+                return self._send(400, b'{"error":"unknown stocking_preset"}')
+            stocking_thickness = str(body.get("stocking_thickness") or "default").strip()
+            if stocking_thickness not in stocking_workflow.STOCKING_THICKNESSES:
+                return self._send(400, b'{"error":"unknown stocking_thickness"}')
+            stocking_strength = str(body.get("stocking_strength") or "standard").strip()
+            if stocking_strength not in stocking_workflow.DENOISE_OFFSETS:
+                return self._send(400, b'{"error":"unknown stocking_strength"}')
+            with _lock_jobs:
+                src_job = _jobs.get(src_jid)
+                if not src_job or src_job.get("status") != "done" or not session_owns_record(session_id, src_job):
+                    return self._send(404, b'{"error":"completed job not found"}')
+                src_images = src_job.get("images") or []
+                if idx < 0 or idx >= len(src_images):
+                    return self._send(400, b'{"error":"bad image_index"}')
+                target_idx = idx
+                target_im = src_images[target_idx]
+                if target_im.get("stage_id") == "stocking_refined":
+                    partner = target_im.get("compare_with")
+                    if isinstance(partner, int) and 0 <= partner < len(src_images):
+                        target_idx = partner
+                        target_im = src_images[partner]
+                is_img = remote_output_is_image(target_im) if target_im.get("remote") else not str(target_im.get("file_type") or "").lower().startswith(("video/", "mp4", "mov", "webm"))
+                if not is_img or not target_im.get("url"):
+                    return self._send(400, b'{"error":"target is not an image"}')
+                src_snapshot = dict(src_job)
+                target_copy = dict(target_im)
+            active_id = self._running_job_id("cloud")
+            if active_id:
+                return self._send(429, json.dumps({"error": "已有云端任务正在运行，请等待完成后再精修"}, ensure_ascii=False).encode())
+            w = WORKFLOWS.get("anima02") or {"name": "丝袜精修"}
+            seed = secrets.randbelow(2**53 - 1) + 1
+            job = {
+                "id": uuid.uuid4().hex[:12], "workflow": "anima02",
+                "prompt": str(src_snapshot.get("prompt") or ""),
+                "negative_prompt": str(src_snapshot.get("negative_prompt") or ""),
+                "prompt_mode": str(src_snapshot.get("prompt_mode") or "options"),
+                "width": src_snapshot.get("width") or 768, "height": src_snapshot.get("height") or 1024,
+                "batch": 1, "hd": 0, "seed": seed, "seed_mode": "random",
+                "status": "running", "progress": 0, "progress_pct": 0, "images": [],
+                "prompt_ids": [], "error": None, "elapsed": None, "created": time.time(),
+                "wf_name": w["name"], "submit_started": None, "provider_started": None,
+                "provider_finished": None, "download_started": None, "download_finished": None,
+                "style_id": src_snapshot.get("style_id") or "cold",
+                "style_variant": src_snapshot.get("style_variant") or "character_bound",
+                "mode": src_snapshot.get("mode") or "original",
+                "stocking_preset": stocking_preset,
+                "stocking_thickness": stocking_thickness,
+                "stocking_strength": stocking_strength,
+                "stocking_refine_source": {"job_id": src_jid, "image_index": target_idx, "image": target_copy},
+                "sequence_mode": "off", "generation_backend": "cloud",
+                "request_session_hash": _session_hash(session_id),
+                "seed_supported": True, "comfy_prompt_id": None,
+                "transfer_index": 0, "transfer_total": 0,
+                "transfer_started": None, "transfer_finished": None,
+                "selection_snapshot": public_selection_snapshot(src_snapshot.get("selection_snapshot") or {}),
+            }
+            quota_status = register_billable_job(job, session_id)
+            if self._billable_quota_rejection(quota_status):
+                return
+            threading.Thread(target=run_job, args=(job,), daemon=True).start()
+            return self._send(200, json.dumps({"job_id": job["id"]}).encode())
         if path != "/api/generate":
             return self._send(404, b'{"error":"not found"}')
         if not self._auth():
@@ -6599,10 +6741,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, b'{"error":"unknown stocking_preset"}')
             if generation_backend != "cloud":
                 stocking_preset = "off"
+            stocking_thickness = str(body.get("stocking_thickness") or "default").strip()
+            if stocking_thickness not in stocking_workflow.STOCKING_THICKNESSES:
+                return self._send(400, b'{"error":"unknown stocking_thickness"}')
             stocking_strength = str(body.get("stocking_strength") or "standard").strip()
             if stocking_strength not in stocking_workflow.DENOISE_OFFSETS:
                 return self._send(400, b'{"error":"unknown stocking_strength"}')
             if stocking_preset == "off":
+                stocking_thickness = "default"
                 stocking_strength = "standard"
             # Staged sketch painting was retired. Old clients may still send a
             # saved sequence value, but every new task executes exactly once.
@@ -6622,6 +6768,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "seed_mode": seed_mode, "style_id": style_id,
                 "style_variant": preset["id"], "mode": mode,
                 "stocking_preset": stocking_preset,
+                "stocking_thickness": stocking_thickness,
                 "stocking_strength": stocking_strength,
                 "api_model": api_model if generation_backend == "api" else None,
                 "api_quality": api_quality if generation_backend == "api" else None,
@@ -6660,6 +6807,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "download_finished": None, "style_id": style_id,
                    "style_variant": preset["id"], "mode": mode,
                    "stocking_preset": stocking_preset,
+                   "stocking_thickness": stocking_thickness,
                    "stocking_strength": stocking_strength,
                    "sequence_mode": sequence_mode, "generation_backend": generation_backend,
                    "client_request_id": client_request_id,

@@ -89,6 +89,7 @@ export function toast(message, bad = false) {
 // {items:[{kind:'image'|'video', src, full, label, jobId, index}], index}.
 const LB_ICON = {
  heart:'<path d="M12 19.5s-7-4.3-7-9.3A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.2c0 5-7 9.3-7 9.3Z"/>',
+ spark:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/>',
  download:'<path d="M12 4v11M7.5 11 12 15.5 16.5 11M5 19.5h14"/>',
  expand:'<path d="M14 4.5h5.5V10M10 19.5H4.5V14M19.5 4.5 13.5 10.5M4.5 19.5l6-6"/>',
  image:'<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.4"/><path d="m4.5 17 5-5 3.5 3.5 2.5-2.5 4 4"/>',
@@ -135,7 +136,7 @@ function lbShow() {
   stage.replaceChildren(media);
  }
  lightbox.querySelector('.lb-note').textContent = [item.label, lbItems.length > 1 ? (lbAt + 1) + ' / ' + lbItems.length : ''].filter(Boolean).join(' · ');
- const download = lightbox.querySelector('[data-lb=download]'), dlBefore = lightbox.querySelector('[data-lb=download-before]'), fav = lightbox.querySelector('[data-lb=fav]'), orig = lightbox.querySelector('[data-lb=original]');
+ const download = lightbox.querySelector('[data-lb=download]'), dlBefore = lightbox.querySelector('[data-lb=download-before]'), fav = lightbox.querySelector('[data-lb=fav]'), orig = lightbox.querySelector('[data-lb=original]'), refine = lightbox.querySelector('[data-lb=refine]');
  download.href = item.full || item.src;
  download.querySelector('span').textContent = isCmp ? '下载精修图' : '下载原文件';
  dlBefore.hidden = !isCmp;
@@ -144,6 +145,7 @@ function lbShow() {
  orig.hidden = !canOrig;
  orig.disabled = !!item.showingOriginal;
  orig.querySelector('span').textContent = item.showingOriginal ? '已显示原图' : '查看原图';
+ refine.hidden = !(item.canRefine && item.jobId);
  fav.hidden = !item.jobId; fav.disabled = false; fav.dataset.state = item.saved ? 'saved' : ''; fav.querySelector('span').textContent = item.saved ? '已收藏' : '收藏';
  lightbox.querySelectorAll('[data-lb=prev],[data-lb=next]').forEach(button => { button.hidden = lbItems.length < 2; });
 }
@@ -166,6 +168,7 @@ export function openLightbox({items = [], index = 0} = {}) {
   lightbox.innerHTML = `<p class="lb-note"></p><div class="lb-stage"></div>`
    + `<button type="button" class="lb-nav lb-prev" data-lb="prev" aria-label="上一个">‹</button><button type="button" class="lb-nav lb-next" data-lb="next" aria-label="下一个">›</button>`
    + `<div class="lb-bar"><button type="button" class="lb-btn" data-lb="fav">${lbIcon('heart')}<span>收藏</span></button>`
+   + `<button type="button" class="lb-btn" data-lb="refine" hidden>${lbIcon('spark')}<span>丝袜精修</span></button>`
    + `<button type="button" class="lb-btn" data-lb="original" hidden>${lbIcon('image')}<span>查看原图</span></button>`
    + `<a class="lb-btn" data-lb="download-before" target="_blank" rel="noopener noreferrer" download hidden>${lbIcon('download')}<span>下载原图</span></a>`
    + `<a class="lb-btn" data-lb="download" target="_blank" rel="noopener noreferrer" download>${lbIcon('download')}<span>下载原文件</span></a>`
@@ -189,6 +192,10 @@ export function openLightbox({items = [], index = 0} = {}) {
    if (action === 'close') closeLightbox();
    else if (action === 'full') fullscreen();
    else if (action === 'prev' || action === 'next') { lbAt = (lbAt + (action === 'next' ? 1 : lbItems.length - 1)) % lbItems.length; lbShow(); }
+   else if (action === 'refine') {
+    const item = lbItems[lbAt];
+    if (item?.jobId) openStockingRefineModal({jobId: item.jobId, index: item.index || 0});
+   }
    else if (action === 'original') {
     const item = lbItems[lbAt], btn = lightbox.querySelector('[data-lb=original]');
     if (!item || item.showingOriginal || btn.disabled) return;
@@ -234,3 +241,69 @@ export function openLightbox({items = [], index = 0} = {}) {
  return true;
 }
 addEventListener('jt:lightbox', event => { if (openLightbox(event.detail)) event.preventDefault(); });
+
+export async function refineStocking(jobId, index, {preset = 'auto_preserve', thickness = 'default', strength = 'standard'} = {}) {
+ return json(await accountFetch('/api/stocking-generate', {method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({job_id:jobId, image_index:index, stocking_preset:preset, stocking_thickness:thickness, stocking_strength:strength})}), '提交丝袜精修失败');
+}
+
+const REFINE_PRESETS = [['auto_preserve','自动识别原丝袜'],['5d_mocha_nude','液态肉丝'],['15d_milk_white','奶白'],['15d_aurora_black','极光黑'],['25d_ash_gray','烟灰珠光'],['50d_velvet_black','天鹅绒黑']];
+const REFINE_THICKNESS = [['default','默认'],['5d','5D 超薄'],['15d','15D 轻透'],['25d','25D 半透'],['50d','50D 微透'],['80d','80D 厚绒']];
+const REFINE_STRENGTH = [['light','轻度（更快）'],['standard','标准（推荐）'],['deep','强力微距']];
+let refineModal = null, refineTarget = null;
+const readRefinePrefs = () => { try { return JSON.parse(localStorage.getItem('jt-stocking-refine') || '{}') || {}; } catch { return {}; } };
+const saveRefinePrefs = p => { try { localStorage.setItem('jt-stocking-refine', JSON.stringify(p)); } catch {} };
+
+export function openStockingRefineModal({jobId, index = 0, onSubmitted} = {}) {
+ if (!jobId) return;
+ const prefs = {preset:'auto_preserve', thickness:'default', strength:'standard', ...readRefinePrefs()};
+ refineTarget = {jobId, index, onSubmitted, prefs};
+ if (!refineModal) {
+  refineModal = document.createElement('div');
+  refineModal.id = 'jtRefineModal'; refineModal.hidden = true;
+  refineModal.setAttribute('role', 'dialog'); refineModal.setAttribute('aria-modal', 'true'); refineModal.setAttribute('aria-label', '单张丝袜精修');
+  const chips = (group, list) => list.map(([v, l]) => `<button type="button" class="rf-chip" data-group="${group}" data-val="${v}">${l}</button>`).join('');
+  refineModal.innerHTML = `<div class="rf-card"><div class="rf-head"><h3>✨ 单张丝袜精修</h3><button type="button" class="rf-close" data-rf="close" aria-label="关闭">×</button></div>`
+   + `<p class="rf-note">使用 Qwen 2.1 微距丝袜渲染，仅精修这一张（约 55 秒），100% 保持原画风、五官与服饰不变，完成后支持大图左右对比。</p>`
+   + `<div class="rf-label">丝袜材质色系</div><div class="rf-grid">${chips('preset', REFINE_PRESETS)}</div>`
+   + `<div class="rf-label">丝袜厚度（D 数）</div><div class="rf-grid">${chips('thickness', REFINE_THICKNESS)}</div>`
+   + `<div class="rf-label">精修强度</div><div class="rf-grid">${chips('strength', REFINE_STRENGTH)}</div>`
+   + `<div class="rf-foot"><button type="button" class="lb-btn" data-rf="close">取消</button><button type="button" class="lb-btn rf-go" data-rf="submit">开始精修这一张</button></div></div>`;
+  document.body.append(refineModal);
+  const close = () => { refineModal.hidden = true; refineTarget = null; };
+  refineModal.addEventListener('click', async event => {
+   if (event.target === refineModal || event.target.closest('[data-rf=close]')) return close();
+   const chip = event.target.closest('.rf-chip');
+   if (chip && refineTarget) {
+    refineTarget.prefs[chip.dataset.group] = chip.dataset.val;
+    saveRefinePrefs(refineTarget.prefs);
+    refineModal.querySelectorAll(`.rf-chip[data-group="${chip.dataset.group}"]`).forEach(b => b.classList.toggle('active', b === chip));
+    return;
+   }
+   const go = event.target.closest('[data-rf=submit]');
+   if (go && refineTarget && !go.disabled) {
+    go.disabled = true; go.textContent = '提交中…';
+    const current = refineTarget;
+    try {
+     await refineStocking(current.jobId, current.index, current.prefs);
+     close();
+     closeLightbox();
+     toast('已提交单张丝袜精修（约 55 秒），完成后会出现在结果流顶部');
+     current.onSubmitted?.();
+     dispatchEvent(new CustomEvent('jt:stocking-refined'));
+    } catch (error) {
+     toast(error.message, true);
+    } finally {
+     go.disabled = false; go.textContent = '开始精修这一张';
+    }
+   }
+  });
+  addEventListener('keydown', event => { if (!refineModal.hidden && event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); close(); } }, true);
+  addEventListener('jt:route', close);
+ }
+ for (const group of ['preset', 'thickness', 'strength']) {
+  refineModal.querySelectorAll(`.rf-chip[data-group="${group}"]`).forEach(b => b.classList.toggle('active', b.dataset.val === prefs[group]));
+ }
+ refineModal.hidden = false;
+ refineModal.querySelector('[data-rf=submit]')?.focus();
+}

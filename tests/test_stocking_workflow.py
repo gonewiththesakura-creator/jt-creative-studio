@@ -1,5 +1,6 @@
-"""Unit tests for V6 anime stocking physical material rendering & creator postprocess."""
+"""Unit, HTTP, and browser tests for Qwen 2.1 Macro 1536 stocking rendering, thickness D-count, and single-image refine."""
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -11,36 +12,33 @@ import stocking_workflow
 
 
 def test_stocking_graph_all_combinations_valid():
-    for preset_id, spec in stocking_workflow.STOCKING_PRESETS.items():
-        for level in stocking_workflow.DENOISE_OFFSETS:
-            for protect_face in (True, False):
+    for preset_id in stocking_workflow.STOCKING_PRESETS:
+        for thickness in stocking_workflow.STOCKING_THICKNESSES:
+            for level, profile in stocking_workflow.STRENGTH_PROFILES.items():
                 g = stocking_workflow.build_graph(
                     "sample_anime.png",
                     preset_id=preset_id,
                     user_prompt="keep lavender ribbon",
-                    protect_face=protect_face,
+                    protect_face=True,
                     denoise_level=level,
                     seed=123456,
+                    thickness=thickness,
                 )
-                assert "8" in g and g["8"]["class_type"] == "LoadImage"
-                assert g["8"]["inputs"]["image"] == "sample_anime.png"
-                assert "91" in g and g["91"]["class_type"] == "SaveImage"
-                if spec["use_captioner"]:
-                    assert "14" in g and g["14"]["class_type"] == "RH_Captioner"
-                    assert "140" in g and g["140"]["class_type"] == "easy promptConcat"
-                else:
-                    assert "14" not in g
-                # V7 masked stocking-only blend: no FaceDetailer, no miaomiaoRealskin;
-                # SAM stocking mask eroded inward (-5) + soft feather (2) + ImageCompositeMasked + ImageBlend.
-                assert "55" not in g and "20" not in g
-                assert g["62"]["class_type"] == "GroundingDinoSAMSegment (segment anything)"
-                assert g["63"]["class_type"] == "GrowMask" and g["63"]["inputs"]["expand"] == -5
-                assert g["65"]["class_type"] == "ImageBlur" and g["65"]["inputs"]["blur_radius"] == 2
-                assert g["67"]["class_type"] == "ImageCompositeMasked"
-                assert g["67"]["inputs"]["destination"] == ["8", 0]
-                assert g["68"]["class_type"] == "ImageBlend"
-                assert g["68"]["inputs"]["blend_factor"] == stocking_workflow.BLEND_FACTORS[level]
-                assert g["91"]["inputs"]["images"] == ["68", 0]
+                assert g["8"]["class_type"] == "LoadImage" and g["8"]["inputs"]["image"] == "sample_anime.png"
+                assert g["476"]["class_type"] == "UNETLoader" and g["476"]["inputs"]["unet_name"] == "qwen_image_2.1_int8_convrot.safetensors"
+                assert g["477"]["class_type"] == "CLIPLoader" and g["477"]["inputs"]["clip_name"] == "qwen3vl_8b_fp8_scaled.safetensors"
+                assert g["478"]["class_type"] == "VAELoader" and g["478"]["inputs"]["vae_name"] == "qwen_image_2.1_vae_bf16.safetensors"
+                assert g["483"]["class_type"] == "QwenImage21Cache"
+                assert g["484"]["class_type"] == "TextEncodeQwenImage21"
+                assert g["484"]["inputs"]["resolution"] == profile["resolution"]
+                assert "keep lavender ribbon" in g["484"]["inputs"]["prompt"]
+                if thickness != "default":
+                    assert thickness.upper() in g["484"]["inputs"]["prompt"]
+                assert g["18"]["class_type"] == "KSampler" and g["18"]["inputs"]["steps"] == profile["steps"]
+                assert g["480"]["class_type"] == "VAEDecode"
+                assert g["91"]["class_type"] == "SaveImage" and g["91"]["inputs"]["images"] == ["480", 0]
+                # Pure Qwen 2.1 Macro: no SAM mask, no FaceDetailer, no miaomiaoRealskin.
+                assert not any(n["class_type"] in ("GroundingDinoSAMSegment (segment anything)", "FaceDetailer") for n in g.values())
                 for nid, node in g.items():
                     for k, val in node["inputs"].items():
                         if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
@@ -65,17 +63,21 @@ def test_public_workflow_exposes_anime_stocking_render():
         "25d_ash_gray",
         "50d_velvet_black",
     ]
+    thick_param = pw["rh_params"]["stocking_thickness"]
+    assert thick_param["ui_style"] == "chips"
+    assert thick_param["default"] == "default"
+    assert [o["value"] for o in thick_param["options"]] == ["default", "5d", "15d", "25d", "50d", "80d"]
 
 
-def test_rh_build_stocking_graph_uses_deterministic_seed():
+def test_rh_build_stocking_graph_uses_deterministic_seed_and_thickness():
     w = server.WORKFLOWS["anime_stocking_render"]
     job = {
         "id": "job123",
         "provider_media": {"source_image": "rh_uploaded_abc.png"},
         "params": {
             "stocking_preset": "15d_aurora_black",
-            "denoise_level": "standard",
-            "protect_face": True,
+            "stocking_thickness": "80d",
+            "denoise_level": "deep",
             "prompt": "",
             "seed": -1,
         },
@@ -85,3 +87,156 @@ def test_rh_build_stocking_graph_uses_deterministic_seed():
     assert g1["18"]["inputs"]["seed"] == g2["18"]["inputs"]["seed"]
     assert g1["18"]["inputs"]["seed"] >= 0
     assert g1["8"]["inputs"]["image"] == "rh_uploaded_abc.png"
+    assert "80D" in g1["484"]["inputs"]["prompt"]
+    assert g1["18"]["inputs"]["steps"] == 28
+
+
+def test_single_image_stocking_generate_endpoint_and_runner(monkeypatch):
+    """2026-11-21 Batch 2: POST /api/stocking-generate refines 1 image only, pairs Before/After, and checks ownership."""
+    from test_membership_http import activate, json_request, membership_env, put_job, request
+    from test_result_image_cache import png
+    from test_server_review_regressions import panel as panel_fixture
+
+    # Reuse lightweight offline HTTP harness from test_server_review_regressions.
+    import importlib.util, tempfile, threading, http.server
+    from test_server_review_regressions import SESSION_ID, running_server, session_cookie, json_request as raw_json_request
+
+    spec = importlib.util.spec_from_file_location("stocking_single_panel", ROOT / "server.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    tmp = Path(tempfile.mkdtemp())
+    m.DATA_DIR = tmp
+    m.JOBS_DIR = tmp / "jobs"; m.JOBS_DIR.mkdir()
+    m.JOBS_FILE = tmp / "jobs.json"
+    m.FAVORITES_DIR = tmp / "favorites"; m.FAVORITES_DIR.mkdir()
+    m.FAVORITES_FILE = tmp / "favorites.json"
+    m._jobs = {}; m._favorites = {}
+    m.save_jobs = lambda: None
+    m._membership.enabled = False
+    m.TOKEN = ""
+
+    owner_hash = m._session_hash(SESSION_ID)
+    m._jobs["src123456789"] = {
+        "id": "src123456789", "workflow": "anima02", "style_id": "cold", "status": "done",
+        "generation_backend": "cloud", "created": time.time(), "width": 768, "height": 1024, "batch": 4,
+        "request_session_hash": owner_hash, "prompt": "silver hair girl",
+        "images": [
+            {"url": "https://rh.example/Base_0.png", "file": "Base_0.png", "file_type": "png", "remote": True},
+            {"url": "https://rh.example/Refined_1.png", "file": "Refined_1.png", "file_type": "png", "remote": True,
+             "stage_id": "stocking_refined", "stage_label": "精修", "compare_with": 2},
+            {"url": "https://rh.example/Base_1.png", "file": "Base_1.png", "file_type": "png", "remote": True,
+             "stage_id": "stocking_original", "stage_label": "原图", "compare_with": 1},
+        ],
+    }
+
+    submitted = []
+    class Resp:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return png((64, 64))
+
+    monkeypatch.setattr(m.urllib.request, "urlopen", lambda req, timeout=None: Resp())
+    monkeypatch.setattr(m, "rh_upload_file", lambda data, name, ctype=None: "api/" + name)
+    monkeypatch.setattr(m, "rh_submit_stocking_graph", lambda job, w, g: submitted.append(g) or "rh-single-1")
+    monkeypatch.setattr(m, "_rh_wait_task", lambda job, tid, *a: [
+        {"url": "https://rh.example/JT_Creator_Stocking_Single_00001_.png", "outputType": "png"}
+    ])
+    monkeypatch.setattr(m, "prewarm_remote_previews", lambda job, items=None: None)
+    started_jobs = []
+    monkeypatch.setattr(m, "run_job", lambda j: started_jobs.append(j))
+
+    with running_server(m) as httpd:
+        cookie = session_cookie(m)
+        other_cookie = session_cookie(m, "other-user-session-1234567890")
+        # Other owner rejected with 404.
+        st, _, _ = raw_json_request(httpd, "POST", "/api/stocking-generate",
+                                    {"job_id": "src123456789", "image_index": 0, "stocking_preset": "15d_aurora_black"},
+                                    cookie=other_cookie)
+        assert st == 404
+        # Invalid thickness rejected with 400.
+        st, _, _ = raw_json_request(httpd, "POST", "/api/stocking-generate",
+                                    {"job_id": "src123456789", "image_index": 0, "stocking_preset": "15d_aurora_black", "stocking_thickness": "999d"},
+                                    cookie=cookie)
+        assert st == 400
+        # Refining an already-refined image (index 1) automatically targets its stocking_original partner (index 2).
+        st, body, _ = raw_json_request(httpd, "POST", "/api/stocking-generate",
+                                       {"job_id": "src123456789", "image_index": 1, "stocking_preset": "15d_aurora_black",
+                                        "stocking_thickness": "5d", "stocking_strength": "deep"},
+                                       cookie=cookie)
+        assert st == 200 and body.get("job_id")
+        job = started_jobs[0]
+        assert job["stocking_refine_source"]["image_index"] == 2
+        assert job["stocking_refine_source"]["image"]["url"] == "https://rh.example/Base_1.png"
+        assert job["stocking_thickness"] == "5d" and job["stocking_strength"] == "deep"
+        # Execute single-image rh_run: must NOT call stage-1 rh_submit, must produce paired Before/After.
+        images = m.rh_run(job, m.JOBS_DIR / job["id"], m.WORKFLOWS["anima02"])
+        assert len(submitted) == 1 and "5D" in submitted[0]["484"]["inputs"]["prompt"]
+        assert [(im["stage_id"], im["compare_with"]) for im in images] == [
+            ("stocking_refined", 1), ("stocking_original", 0)
+        ]
+        assert images[1]["url"] == "https://rh.example/Base_1.png"
+        # Source details never leak through /api/job/<id>.
+        job["status"] = "done"
+        st, detail, _ = raw_json_request(httpd, "GET", "/api/job/" + job["id"], cookie=cookie)
+        assert st == 200 and "stocking_refine_source" not in detail
+
+
+def test_browser_single_image_refine_modal_submits_material_thickness_strength():
+    """2026-11-21 Batch 2: clicking the per-image ✨ button opens #jtRefineModal and posts to /api/stocking-generate."""
+    import json
+    import mimetypes
+    from urllib.parse import urlparse
+    from playwright.sync_api import sync_playwright, expect
+    from test_result_image_cache import png
+
+    pic = png((64, 96))
+    posted = []
+    job = {
+        "id": "base12345678", "status": "done", "generation_backend": "cloud", "style_id": "cold",
+        "width": 768, "height": 1024, "batch": 1, "seed": 7, "created": time.time(),
+        "images": [
+            {"url": "/api/result-media/base12345678/0", "preview_url": "/api/rh-preview/base12345678/0?size=view",
+             "thumb_url": "/api/rh-preview/base12345678/0?size=thumb"},
+        ],
+    }
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--disable-webgl"])
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        def serve(route):
+            req = route.request
+            path = urlparse(req.url).path
+            if path == "/api/stocking-generate" and req.method == "POST":
+                posted.append(json.loads(req.post_data or "{}"))
+                return route.fulfill(json={"job_id": "ref123456789"})
+            if path == "/api/auth/me": return route.fulfill(json={"enabled": False, "authenticated": False})
+            if path == "/api/jobs": return route.fulfill(json=[job])
+            if path.startswith("/api/rh-preview/"):
+                return route.fulfill(body=pic, content_type="image/png", headers={"Cache-Control": "no-store"})
+            if path.startswith("/api/"): return route.fulfill(json=[])
+            file = ROOT / ("static/app.html" if path == "/" else path.lstrip("/"))
+            if file.resolve().is_relative_to(ROOT / "static") and file.is_file():
+                return route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file)[0] or "application/octet-stream")
+            return route.fulfill(status=404)
+        page.route("**/*", serve)
+        page.goto("http://fixture.test/")
+        host = page.locator(".page-host:not([hidden])")
+        expect(host.locator("#stb button")).to_have_count(6)
+        shot = host.locator(".acc-shot").first
+        expect(shot.locator("img")).to_be_visible()
+        shot.hover()
+        shot.locator("[data-refine]").click()
+        modal = page.locator("#jtRefineModal")
+        expect(modal).to_be_visible()
+        modal.locator('.rf-chip[data-group="preset"][data-val="15d_aurora_black"]').click()
+        modal.locator('.rf-chip[data-group="thickness"][data-val="50d"]').click()
+        modal.locator('.rf-chip[data-group="strength"][data-val="deep"]').click()
+        modal.locator("[data-rf=submit]").click()
+        expect(modal).to_be_hidden()
+        assert posted == [{
+            "job_id": "base12345678",
+            "image_index": 0,
+            "stocking_preset": "15d_aurora_black",
+            "stocking_thickness": "50d",
+            "stocking_strength": "deep",
+        }]
+        browser.close()

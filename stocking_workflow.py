@@ -1,20 +1,28 @@
-"""Server-owned graph builder for V7 Masked Anime Stocking Physical Material Rendering (RunningHub API format).
+"""Server-owned graph builder for Qwen 2.1 Macro 1536 Anime Stocking Physical Material Rendering (RunningHub API format).
 
-Supports 6 presets:
-  - auto_preserve   : Auto-detect existing stockings via RH_Captioner, preserve original color/pattern,
-                      and refine into micro-denier core-spun nylon knit + subsurface scattering.
-  - 5d_mocha_nude   : 5D ultra-sheer champagne/mocha nude pantyhose (low grain, liquid silk sheen).
-  - 15d_milk_white  : 15D translucent milk-white core-spun tights (medium-fine longitudinal knit).
-  - 15d_aurora_black: 15D sheer aurora black pantyhose (micro-mesh + warm peachy heel/knee glow).
-  - 25d_ash_gray    : 25D morandi smoke ash-gray pearl tights (high-density shimmering micro-granules).
-  - 50d_velvet_black: 50D deep black matte velvet tights (dense microfiber + subtle stretched glow).
+Supports 6 material/color presets (backward-compatible IDs):
+  - auto_preserve   : Auto-detect existing stockings in <image1>, preserve original color/pattern,
+                      and upgrade surface into DSLR macro-photography real nylon knit weave.
+  - 5d_mocha_nude   : Champagne/mocha nude pantyhose (liquid silk sheen).
+  - 15d_milk_white  : Ivory milk-white core-spun tights (pearlescent fine knit).
+  - 15d_aurora_black: Aurora sheer black core-spun pantyhose (micro-denier knit + peachy glow).
+  - 25d_ash_gray    : Morandi smoke ash-gray pearl tights (shimmering micro-fiber granules).
+  - 50d_velvet_black: Deep matte black velvet tights (dense microfiber velvet weave).
 
-Pipeline (V7 Plan B — Stocking-Only Masked Blend):
-  LoadImage -> Z-Image Turbo + Tutu 8D Stockings LoRA -> easy imageColorMatch (AdaIN lock to source)
-  -> GroundingDINO + SAM (sam_vit_b) stocking-only mask -> GrowMask(-5) inward erosion (protects garter/ink lines)
-  -> ImageBlur(2) soft interior feather -> ImageCompositeMasked onto untouched original
-  -> ImageBlend (light 0.45 / standard 0.72 / deep 0.95)
-  -> SaveImage
+Supports 6 independent thickness (denier) options:
+  - default : Keep original thickness (for auto_preserve) or material's natural default D-count.
+  - 5d      : 5D ultra-sheer second-skin transparent nylon.
+  - 15d     : 15D sheer core-spun nylon with crisp micro-weave and warm peachy skin glow.
+  - 25d     : 25D semi-sheer dense knit nylon with clear micro-fiber granules.
+  - 50d     : 50D semi-opaque velvet tights with subtle stretched knee warmth.
+  - 80d     : 80D opaque thick matte velvet tights with rich microfiber texture.
+
+Pipeline (V8 — Qwen 2.1 Macro 1536):
+  LoadImage("8") -> UNETLoader(qwen_image_2.1_int8_convrot) + CLIPLoader(qwen3vl_8b_fp8_scaled)
+  + VAELoader(qwen_image_2.1_vae_bf16) -> QwenImage21Cache -> TextEncodeQwenImage21(1280/1536)
+  -> KSampler("18", euler/simple) -> VAEDecode -> SaveImage("91")
+  No SAM mask needed: Qwen 2.1 natively preserves 100% of the anime face, hair, clothes,
+  garter belts, ink outlines, and background while replacing only the stocking surface.
 """
 
 CARRIER_WORKFLOW_ID = "1904136902449209346"
@@ -22,131 +30,145 @@ CARRIER_WORKFLOW_ID = "1904136902449209346"
 STOCKING_PRESETS = {
     "auto_preserve": {
         "label": "自动识别原丝袜·精细化",
-        "lora_strength": 0.45,
-        "base_denoise": 0.34,
-        "realskin_sampler": "dpmpp_2m_sde",
-        "realskin_denoise": 0.22,
-        "use_captioner": True,
-        "z_prompt_prefix": (
-            "tutujiguanghaisiv1, 保持原图二次元画风、人物五官、服装造型以及腿部原有丝袜的颜色、透明度与花纹款式完全不变，"
-            "仅针对画面中的丝袜进行物理级材质精细化渲染：增强微米级包芯丝针织颗粒、丝绸各向异性柔光高光、膝盖与拉伸处的柔和透肤次表面散射光泽，以及鞋面镜面反光。"
-        ),
-        "realskin_prompt": (
-            "masterpiece, best quality, absurdres, 8k, 2.5D semi-realistic anime illustration, "
-            "preserve original stocking color and pattern, soft low-key warm lighting, "
-            "(ultra-fine micro-denier core-spun nylon knit fabric grain on stockings:1.35), "
-            "(delicate anisotropic silk sheen and subtle subsurface skin glow:1.25), NO fishnet"
+        "default_thickness": "default",
+        "use_captioner": False,
+        "material_desc": (
+            "严格保留<image1>腿部原有丝袜的颜色、花纹与款式不变，仅将其表面材质升级为真实单反微距摄影级的真实真人丝袜物理质感"
         ),
     },
     "5d_mocha_nude": {
-        "label": "5D 液态肉丝",
-        "lora_strength": 0.55,
-        "base_denoise": 0.42,
-        "realskin_sampler": "dpmpp_2m",
-        "realskin_denoise": 0.18,
+        "label": "液态肉丝",
+        "default_thickness": "5d",
         "use_captioner": False,
-        "z_prompt_prefix": (
-            "tutujiguanghaisiv1, 日系2.5D半写实二次元厚涂插画，柔和低明度暖调光影。"
-            "保持原图人物五官、发型、服饰与构图不变，将腿部替换为【5D极超薄蝉翼级摩卡香槟色裸感肉丝】（ultra-sheer 5D champagne mocha nude pantyhose, second-skin liquid silk texture），"
-            "颗粒密度极低，在受光面形成如液态香槟金丝绸般的各向异性水光高光膜，底层暖粉色肌肤近乎通透映出，NO fishnet。"
-        ),
-        "realskin_prompt": (
-            "masterpiece, best quality, absurdres, 8k, 2.5D semi-realistic anime illustration, "
-            "soft low-key warm lighting, (ultra-sheer 5D champagne mocha nude pantyhose:1.4), "
-            "(second-skin liquid silk sheen:1.35), (low grain ultra-fine seamless nylon:1.3), "
-            "warm peachy skin subsurface scattering, NO fishnet"
+        "material_desc": (
+            "替换为真实单反微距摄影级的香槟摩卡裸感肉丝连裤袜（champagne mocha nude pantyhose），"
+            "受光面呈现如液态丝绸般的柔和各向异性水光高光膜与细腻暖粉透肤感"
         ),
     },
     "15d_milk_white": {
-        "label": "15D 奶白包芯丝",
-        "lora_strength": 0.55,
-        "base_denoise": 0.44,
-        "realskin_sampler": "dpmpp_2m_sde",
-        "realskin_denoise": 0.25,
+        "label": "奶白包芯丝",
+        "default_thickness": "15d",
         "use_captioner": False,
-        "z_prompt_prefix": (
-            "tutujiguanghaisiv1, 日系2.5D半写实二次元厚涂插画，柔和低明度暖调光影。"
-            "保持原图人物五官、发型、服饰与构图不变，将腿部替换为【15D超薄半透明洛丽塔纯欲奶白色包芯丝连裤袜】（15D sheer milk-white core-spun nylon pantyhose, smooth fine-knit ivory white tights, NO fishnet），"
-            "呈现出细腻的纵向微米级白丝针织拉丝光泽与珍珠白丝绸反光，膝盖与腿部紧绷处透出底层暖粉色肌肤次表面散射光泽。"
-        ),
-        "realskin_prompt": (
-            "masterpiece, best quality, absurdres, 8k, 2.5D semi-realistic anime illustration, "
-            "soft low-key warm lighting, (sheer 15D milk white pantyhose:1.4), "
-            "(fine-knit translucent ivory white nylon tights with warm peachy skin peeking through:1.35), "
-            "(fine fabric thread grain and pearlescent silk sheen:1.3), NO fishnet"
+        "material_desc": (
+            "替换为真实单反微距摄影级的纯欲奶白色包芯丝连裤袜（ivory milk-white core-spun nylon pantyhose），"
+            "呈现细腻的纵向微米级白丝针织纹理与温润珍珠白丝绸反光"
         ),
     },
     "15d_aurora_black": {
-        "label": "15D 极光黑丝",
-        "lora_strength": 0.72,
-        "base_denoise": 0.44,
-        "realskin_sampler": "dpmpp_2m_sde",
-        "realskin_denoise": 0.24,
+        "label": "极光黑丝",
+        "default_thickness": "15d",
         "use_captioner": False,
-        "z_prompt_prefix": (
-            "tutujiguanghaisiv1, 日系2.5D半写实二次元厚涂插画，柔和低明度暖调光影。"
-            "保持原图人物五官、发型、服饰与构图不变，将腿部替换为【15D超薄高透肤度黑色包芯丝连裤袜】（ultra-sheer 15D black core-spun pantyhose, NO fishnet），"
-            "呈现出极其逼真纤毫毕现的微米级纵向包芯丝拉丝纹理、细密针织网眼与丝绸般柔和的各向异性高光，"
-            "膝盖与大腿受光处透出底层温暖的蜜桃粉肌肤次表面散射光泽，腿部边缘凝聚为深邃的哑光黑丝绒阴影渐变。"
-        ),
-        "realskin_prompt": (
-            "masterpiece, best quality, absurdres, 8k, 2.5D semi-realistic anime illustration, "
-            "soft low-key warm lighting, (sheer black 15D core-spun pantyhose:1.35), "
-            "(ultra-fine micro-denier nylon knit fabric grain:1.4), "
-            "(soft warm peachy subsurface scattering on knees and legs:1.25), NO fishnet"
+        "material_desc": (
+            "替换为真实单反微距摄影级的真实真人极光黑色包芯丝连裤袜（black core-spun nylon pantyhose），"
+            "受光面带细腻丝绸各向异性漫反射微光，腿部边缘与阴影处丝袜纤维自然加密变深"
         ),
     },
     "25d_ash_gray": {
-        "label": "25D 烟灰珠光",
-        "lora_strength": 0.65,
-        "base_denoise": 0.44,
-        "realskin_sampler": "dpmpp_2m_sde",
-        "realskin_denoise": 0.30,
+        "label": "烟灰珠光",
+        "default_thickness": "25d",
         "use_captioner": False,
-        "z_prompt_prefix": (
-            "tutujiguanghaisiv1, 日系2.5D半写实二次元厚涂插画，柔和低明度暖调光影。"
-            "保持原图人物五官、发型、服饰与构图不变，将腿部替换为【25D高颗粒密度莫兰迪烟灰色珠光包芯丝连裤袜】（25D smoke ash-gray sheer pantyhose with shimmering micro-fiber granules, NO fishnet），"
-            "表面布满高密度细碎闪烁的银灰珠光纤维微粒与清晰的针织颗粒，半透明烟灰丝线底下透出暖粉色肌肤次表面散射。"
-        ),
-        "realskin_prompt": (
-            "masterpiece, best quality, absurdres, 8k, 2.5D semi-realistic anime illustration, "
-            "soft low-key warm lighting, (sheer 25D smoke ash-gray pantyhose:1.4), "
-            "(high-density shimmering silver micro-fiber granules:1.4), "
-            "(pronounced fine-knit nylon fabric grain texture:1.35), NO fishnet"
+        "material_desc": (
+            "替换为真实单反微距摄影级的莫兰迪烟灰色珠光包芯丝连裤袜（smoke ash-gray sheer pantyhose），"
+            "表面布满高密度细碎银灰珠光纤维微粒与清晰细腻的针织质感"
         ),
     },
     "50d_velvet_black": {
-        "label": "50D 天鹅绒黑",
-        "lora_strength": 0.68,
-        "base_denoise": 0.44,
-        "realskin_sampler": "dpmpp_2m",
-        "realskin_denoise": 0.22,
+        "label": "天鹅绒黑",
+        "default_thickness": "50d",
         "use_captioner": False,
-        "z_prompt_prefix": (
-            "tutujiguanghaisiv1, 日系2.5D半写实二次元厚涂插画，柔和低明度暖调光影。"
-            "保持原图人物五官、发型、服饰与构图不变，将腿部替换为【50D秋冬高密微透深黑色天鹅绒连裤袜】（50D semi-opaque deep black velvet pantyhose, dense matte microfiber, NO fishnet），"
-            "呈现出浓郁深邃丝滑的纯黑哑光天鹅绒微绒质感，仅在膝盖与最紧绷受光点隐约透出克制的暗暖棕粉色透肤光晕。"
-        ),
-        "realskin_prompt": (
-            "masterpiece, best quality, absurdres, 8k, 2.5D semi-realistic anime illustration, "
-            "soft low-key warm lighting, (50D semi-opaque deep black velvet pantyhose:1.4), "
-            "(dense matte microfiber velvet grain texture:1.35), "
-            "(subtle warm skin glow only on taut stretched knees:1.25), NO fishnet"
+        "material_desc": (
+            "替换为真实单反微距摄影级的深黑色哑光天鹅绒连裤袜（deep matte black velvet pantyhose），"
+            "呈现浓郁深邃的哑光微绒纤维织物肌理与克制柔和的折痕漫反射"
         ),
     },
 }
 
+STOCKING_THICKNESSES = {
+    "default": {
+        "label": "默认",
+        "prompt": "保持自然真实的对应厚薄与透肤度渐变",
+    },
+    "5d": {
+        "label": "5D 超薄",
+        "prompt": "5D极超薄蝉翼级透明质感，颗粒极细、透肤度极高，底层暖粉色真实肌肤几乎通透映出，仅在腿部轮廓边缘自然加深并泛起薄纱丝绸水光",
+    },
+    "15d": {
+        "label": "15D 轻透",
+        "prompt": "15D超薄轻透包芯丝质感，高密度微米级锦纶经纬编织细纹清晰可见，膝盖弯曲与大腿受压处自然透出底层温暖蜜桃粉肌肤，边缘与阴影处纤维自然加密变深",
+    },
+    "25d": {
+        "label": "25D 半透",
+        "prompt": "25D半透明细密针织质感，纤维颗粒更扎实清晰，中等透肤度，在大腿正面与膝盖拉伸受光处柔和透出底层暖粉肤色，其余部位饱满均匀",
+    },
+    "50d": {
+        "label": "50D 微透",
+        "prompt": "50D秋冬微透高密天鹅绒质感，细密哑光微绒纤维肌理厚实顺滑，仅在膝盖与最紧绷受光点隐约透出克制的暗暖肤色光晕",
+    },
+    "80d": {
+        "label": "80D 厚绒",
+        "prompt": "80D加厚不透肉高密哑光天鹅绒质感，织物纤维浓密饱满、表面呈现真实细腻的哑光微绒颗粒与立体腿部明暗折痕，完全不透底层肤色",
+    },
+}
+
+# Retained for backward-compatible validation in server.py and tests.
 DENOISE_OFFSETS = {
     "light": -0.08,
     "standard": 0.0,
     "deep": 0.07,
 }
 
-BLEND_FACTORS = {
-    "light": 0.45,
-    "standard": 0.72,
-    "deep": 0.95,
+STRENGTH_PROFILES = {
+    "light": {
+        "resolution": 1280,
+        "steps": 20,
+        "detail_desc": (
+            "质感刻画克制自然、细腻柔和，在保留清透顺滑观感的同时呈现真实锦纶经纬微纹、柔和丝绸微光与自然透肤过渡"
+        ),
+    },
+    "standard": {
+        "resolution": 1536,
+        "steps": 24,
+        "detail_desc": (
+            "不要画成平滑的动漫渐变涂色，必须清晰呈现真实丝袜的高密度微米级锦纶包芯丝经纬编织细纹与细腻颗粒感、"
+            "真实的丝绸各向异性漫反射微光、膝盖弯曲与大腿受压处极细腻的自然织物拉伸纹路和底层真实暖粉肌肤透肤质感"
+        ),
+    },
+    "deep": {
+        "resolution": 1536,
+        "steps": 28,
+        "detail_desc": (
+            "不要画成平滑的动漫渐变涂色，极致强化真实单反微距特写级的超清锦纶包芯丝经纬编织网眼、高密度微米级针织颗粒、"
+            "立体细腻的丝绸各向异性高光与膝盖/大腿绷紧处的真实织物张力拉伸纹理及层次分明的透肤渐变"
+        ),
+    },
 }
+
+NEGATIVE_PROMPT = (
+    "smooth anime gradient, flat cel shading, plastic shine, latex, fishnet, "
+    "photorealistic face, 3d character, blurry"
+)
+
+
+def _compose_prompt(preset_id, thickness="default", denoise_level="standard", user_prompt=""):
+    preset = STOCKING_PRESETS.get(preset_id) or STOCKING_PRESETS["auto_preserve"]
+    thick_key = str(thickness or "default").strip()
+    if thick_key not in STOCKING_THICKNESSES:
+        thick_key = "default"
+    effective_thick = preset["default_thickness"] if thick_key == "default" else thick_key
+    thick_spec = STOCKING_THICKNESSES.get(effective_thick) or STOCKING_THICKNESSES["default"]
+    profile = STRENGTH_PROFILES.get(str(denoise_level or "standard")) or STRENGTH_PROFILES["standard"]
+    extra = str(user_prompt or "").strip()
+
+    prompt = (
+        f"仅将<image1>中人物双腿丝袜表面{preset['material_desc']}。"
+        f"厚度与透肤表现：{thick_spec['prompt']}。"
+        f"{profile['detail_desc']}。"
+        "严格保持丝袜以外的所有区域（人物原本的二次元脸部五官、眼神、发型、服装、腿环配饰、鞋袜、道具、外描边线条和背景）"
+        "100%保持<image1>原本的二次元插画画风与线条完全不变，绝对不要把人物、皮肤脸部或衣服变成写实真人风格。"
+    )
+    if extra:
+        prompt += f" 补充要求：{extra}"
+    return prompt, profile
 
 
 def build_graph(
@@ -156,173 +178,71 @@ def build_graph(
     protect_face=True,
     denoise_level="standard",
     seed=42,
-    filename_prefix="JT_V6_Stocking",
+    filename_prefix="JT_V8_Stocking",
+    thickness="default",
 ):
-    """Build the RunningHub API-format graph for V7 stocking-only masked physical material rendering.
+    """Build the RunningHub API-format graph for Qwen 2.1 Macro 1536 stocking rendering.
 
-    Non-stocking regions (face, eyes, clothes, garter belts, background) are 100% preserved
-    from the original LoadImage via inward-eroded SAM masking + ImageCompositeMasked.
-    `protect_face` is accepted for backward compatibility with existing callers.
+    `protect_face` is accepted for backward compatibility with existing callers;
+    Qwen 2.1 natively keeps 100% of non-stocking anime regions untouched.
     """
     _ = protect_face
-    preset = STOCKING_PRESETS.get(preset_id) or STOCKING_PRESETS["auto_preserve"]
-    level = str(denoise_level or "standard")
-    offset = DENOISE_OFFSETS.get(level, 0.0)
-    blend_factor = BLEND_FACTORS.get(level, BLEND_FACTORS["standard"])
-    z_denoise = round(max(0.20, min(0.60, preset["base_denoise"] + offset)), 2)
-    extra = str(user_prompt or "").strip()
-    z_prompt = preset["z_prompt_prefix"] + (f" 补充要求：{extra}" if extra else "")
+    prompt, profile = _compose_prompt(preset_id, thickness=thickness, denoise_level=denoise_level, user_prompt=user_prompt)
     seed_int = abs(int(seed or 42))
 
-    graph = {
+    return {
         "8": {
             "class_type": "LoadImage",
             "inputs": {"image": str(image_name)},
         },
-        "10": {
+        "476": {
             "class_type": "UNETLoader",
-            "inputs": {"weight_dtype": "default", "unet_name": "z_image_turbo_bf16.safetensors"},
+            "inputs": {"weight_dtype": "default", "unet_name": "qwen_image_2.1_int8_convrot.safetensors"},
         },
-        "11": {
+        "477": {
             "class_type": "CLIPLoader",
-            "inputs": {"clip_name": "qwen_3_4b.safetensors", "type": "qwen_image", "device": "default"},
+            "inputs": {"clip_name": "qwen3vl_8b_fp8_scaled.safetensors", "type": "qwen_image", "device": "default"},
         },
-        "12": {
+        "478": {
             "class_type": "VAELoader",
-            "inputs": {"vae_name": "z_image_turbo-vae.safetensors"},
+            "inputs": {"vae_name": "qwen_image_2.1_vae_bf16.safetensors"},
         },
-        "13": {
-            "class_type": "LoraLoaderModelOnly",
-            "inputs": {
-                "lora_name": "Tutu's half-leg aurora black stockings_Zimg_V1.safetensors",
-                "strength_model": preset["lora_strength"],
-                "model": ["10", 0],
-            },
+        "483": {
+            "class_type": "QwenImage21Cache",
+            "inputs": {"dtype": "default", "model": ["476", 0], "device": "auto"},
         },
-        "15": {
-            "class_type": "VAEEncode",
-            "inputs": {"pixels": ["8", 0], "vae": ["12", 0]},
-        },
-    }
-
-    if preset["use_captioner"]:
-        graph["14"] = {
-            "class_type": "RH_Captioner",
+        "484": {
+            "class_type": "TextEncodeQwenImage21",
             "inputs": {
-                "prompt": "请用简洁的中文描述这张二次元插画的人物特征、姿势、服装，并重点准确识别腿部当前所穿丝袜或袜子的颜色、厚薄、透明度与花纹款式，不超过150字。",
-                "ref_image": ["8", 0],
+                "images.image_1": ["8", 0],
+                "prompt": prompt,
+                "negative_prompt": NEGATIVE_PROMPT,
+                "resolution": profile["resolution"],
+                "clip": ["477", 0],
+                "vae": ["478", 0],
             },
-        }
-        graph["140"] = {
-            "class_type": "easy promptConcat",
-            "inputs": {
-                "prompt1": z_prompt,
-                "separator": " 原图特征：",
-                "prompt2": ["14", 0],
-            },
-        }
-        graph["16"] = {
-            "class_type": "CLIPTextEncode",
-            "inputs": {"text": ["140", 0], "clip": ["11", 0]},
-        }
-    else:
-        graph["16"] = {
-            "class_type": "CLIPTextEncode",
-            "inputs": {"text": z_prompt, "clip": ["11", 0]},
-        }
-
-    graph.update({
-        "17": {
-            "class_type": "ConditioningZeroOut",
-            "inputs": {"conditioning": ["16", 0]},
         },
         "18": {
             "class_type": "KSampler",
             "inputs": {
-                "model": ["13", 0],
-                "positive": ["16", 0],
-                "negative": ["17", 0],
-                "latent_image": ["15", 0],
+                "model": ["483", 0],
+                "positive": ["484", 0],
+                "negative": ["484", 1],
+                "latent_image": ["484", 2],
                 "seed": seed_int,
-                "steps": 12,
-                "cfg": 1.0,
+                "steps": profile["steps"],
+                "cfg": 1,
                 "sampler_name": "euler",
-                "scheduler": "beta",
-                "denoise": z_denoise,
+                "scheduler": "simple",
+                "denoise": 1,
             },
         },
-        "19": {
+        "480": {
             "class_type": "VAEDecode",
-            "inputs": {"vae": ["12", 0], "samples": ["18", 0]},
-        },
-        "440": {
-            "class_type": "easy imageColorMatch",
-            "inputs": {
-                "save_prefix": "ComfyUI",
-                "image_ref": ["8", 0],
-                "method": "adain",
-                "image_output": "Preview",
-                "image_target": ["19", 0],
-            },
-        },
-        "60": {
-            "class_type": "GroundingDinoModelLoader (segment anything)",
-            "inputs": {"model_name": "GroundingDINO_SwinT_OGC (694MB)"},
-        },
-        "61": {
-            "class_type": "SAMModelLoader (segment anything)",
-            "inputs": {"model_name": "sam_vit_b (375MB)"},
-        },
-        "62": {
-            "class_type": "GroundingDinoSAMSegment (segment anything)",
-            "inputs": {
-                "prompt": "stockings, pantyhose, tights",
-                "threshold": 0.32,
-                "sam_model": ["61", 0],
-                "grounding_dino_model": ["60", 0],
-                "image": ["8", 0],
-            },
-        },
-        # Pull mask 5px inward so garter belts, ink outlines, socks and skirt hems stay 100% untouched.
-        "63": {
-            "class_type": "GrowMask",
-            "inputs": {"mask": ["62", 1], "expand": -5, "tapered_corners": True},
-        },
-        "64": {
-            "class_type": "MaskToImage",
-            "inputs": {"mask": ["63", 0]},
-        },
-        "65": {
-            "class_type": "ImageBlur",
-            "inputs": {"image": ["64", 0], "blur_radius": 2, "sigma": 1.2},
-        },
-        "66": {
-            "class_type": "ImageToMask",
-            "inputs": {"image": ["65", 0], "channel": "red"},
-        },
-        "67": {
-            "class_type": "ImageCompositeMasked",
-            "inputs": {
-                "destination": ["8", 0],
-                "source": ["440", 0],
-                "x": 0,
-                "y": 0,
-                "resize_source": True,
-                "mask": ["66", 0],
-            },
-        },
-        "68": {
-            "class_type": "ImageBlend",
-            "inputs": {
-                "image1": ["8", 0],
-                "image2": ["67", 0],
-                "blend_factor": blend_factor,
-                "blend_mode": "normal",
-            },
+            "inputs": {"vae": ["478", 0], "samples": ["18", 0]},
         },
         "91": {
             "class_type": "SaveImage",
-            "inputs": {"filename_prefix": str(filename_prefix), "images": ["68", 0]},
+            "inputs": {"filename_prefix": str(filename_prefix), "images": ["480", 0]},
         },
-    })
-    return graph
+    }

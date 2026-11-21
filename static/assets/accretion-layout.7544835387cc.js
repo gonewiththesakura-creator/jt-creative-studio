@@ -4,7 +4,7 @@
 // code keeps its own elements, ids and handlers. Values change only through the
 // same input/change events a person would fire, or a click on an existing button.
 import {accountFetch} from "/static/assets/api.e4581fedd51a.js";
-import {addFavorite, fetchPrompt, openLightbox, sendImageTo, toast} from "/static/assets/media-actions.963c46b5a22f.js";
+import {addFavorite, fetchPrompt, openLightbox, openStockingRefineModal, sendImageTo, toast} from "/static/assets/media-actions.b14b2dc2c61b.js";
 
 const PATHS = {
  shuffle:'<path d="M4 7h3.2c4.3 0 5.3 10 9.6 10H20"/><path d="M4 17h3.2c1.6 0 2.7-1.4 3.6-3.2M13.2 10.2C14.1 8.4 15.2 7 16.8 7H20"/><path d="m17.5 4.5 2.5 2.5-2.5 2.5M17.5 14.5l2.5 2.5-2.5 2.5"/>',
@@ -28,6 +28,7 @@ const PATHS = {
  search:'<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
  image:'<rect x="4" y="5" width="16" height="14" rx="2.5"/><circle cx="9.5" cy="10" r="1.6"/><path d="m4.5 17 4.5-4.5 3.5 3.5 2.5-2.5 4.5 4.5"/>',
  heart:'<path d="M12 19.5s-7-4.3-7-9.3A3.9 3.9 0 0 1 12 8a3.9 3.9 0 0 1 7 2.2c0 5-7 9.3-7 9.3Z"/>',
+ spark:'<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/>',
  edit:'<path d="m4.5 19.5 4-1 10-10a2.1 2.1 0 0 0-3-3l-10 10-1 4Z"/><path d="m13.5 7 3 3"/>',
  video:'<rect x="3.5" y="6" width="12" height="12" rx="2.5"/><path d="m15.5 10.5 5-2.5v8l-5-2.5"/>',
  clock:'<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
@@ -612,6 +613,7 @@ function feed(root, body, {reuse, engineButton}) {
   return `<figure class="acc-shot" data-open="${esc(view)}" data-full="${esc(full)}" data-job="${esc(job.id || '')}" data-index="${index}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(image.stage_label || '结果 ' + (index + 1))}" src="${esc(thumb)}">`
    + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(full)}" download title="下载原文件" aria-label="下载原文件">${icon('download')}</a>`
    + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(job.id)}" data-index="${index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`
+     + `<button type="button" class="acc-shot-btn icon" data-refine="${esc(job.id)}" data-index="${index}" title="单独精修丝袜" aria-label="单独精修丝袜">${icon('spark')}</button>`
      + `<button type="button" class="acc-shot-btn icon" data-send="/realism" data-full="${esc(full)}" data-src="${esc(view)}" title="送去图片编辑" aria-label="送去图片编辑">${icon('edit')}</button>`
      + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(full)}" data-src="${esc(view)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
    + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(view)}" data-full="${esc(full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
@@ -724,8 +726,9 @@ function feed(root, body, {reuse, engineButton}) {
   });
  }, true);
  addEventListener('jt:creator-cleared', () => load());
+ addEventListener('jt:stocking-refined', () => { load(); settled(); });
  box.addEventListener('click', event => {
-  const target = event.target.closest('[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-send],[data-dismiss],[data-dismiss-all]');
+  const target = event.target.closest('[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
   if (target.dataset.reload) { flaky.delete(target.dataset.reload); reloaded.delete(target.dataset.reload); return void render(); }
   if (target.dataset.dismiss) return void dismiss([target.dataset.dismiss], target);
@@ -743,6 +746,9 @@ function feed(root, body, {reuse, engineButton}) {
     .then(() => { target.dataset.state = 'saved'; target.title = '已收藏'; toast('已收藏，可在「收藏」页查看'); },
           error => { delete target.dataset.state; toast(error.message, true); });
   }
+  else if (target.dataset.refine) {
+   openStockingRefineModal({jobId: target.dataset.refine, index: Number(target.dataset.index) || 0});
+  }
   else if (target.dataset.send) {
    if (target.dataset.state === 'saving') return;
    target.dataset.state = 'saving';
@@ -757,7 +763,7 @@ function feed(root, body, {reuse, engineButton}) {
     items: figs.map(node => ({
      kind: 'image', src: node.dataset.open, full: node.dataset.full || node.dataset.open,
      beforeSrc: node.dataset.before || '', beforeFull: node.dataset.beforeFull || '',
-     jobId: node.dataset.job || '', index: Number(node.dataset.index) || 0,
+     jobId: node.dataset.job || '', index: Number(node.dataset.index) || 0, canRefine: !!node.dataset.job,
      label: node.dataset.before ? '左右拖动对比 · 原图 / 精修' : ''
     })),
     index: Math.max(0, figs.indexOf(fig))
