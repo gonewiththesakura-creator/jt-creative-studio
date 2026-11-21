@@ -3102,6 +3102,52 @@ def reviewed_stocking_qwen21_batch2_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STOCKING_QWEN21_SAM_MASK_COMMIT = "7f59c54ed72852f0d686fe1ff245c015decad8ea"
+REVIEWED_STOCKING_QWEN21_SAM_MASK_RUNTIME_SHA256 = "e0b4fc351b1de9befb3d89075502147201fcc2d293f3834ef79f709580fde0f5"
+REVIEWED_STOCKING_QWEN21_SAM_MASK_FRONTEND_SHA256 = "e88ae19b5d17bfd318595621cfb0cfb98a43111276bdf7cefcca9d02560e045a"
+REVIEWED_STOCKING_QWEN21_SAM_MASK_RELEASE_PATHS_SHA256 = "5f08f24d26656db2f506350ff493e0d44cf6f718ded77723e30fbcf0582de9b5"
+
+
+def reviewed_stocking_qwen21_sam_mask_patch(tested_commit, current_head):
+    """Accept only the reviewed 7f59c54 hotfix (Qwen 2.1 Macro 1536 + SAM stocking-only hard mask composite).
+
+    7f59c54 adds GroundingDINO + SAM (sam_vit_b) stocking-only mask + GrowMask(-4) + ImageBlur(2)
+    + ImageCompositeMasked(resize_source=True onto original LoadImage) + ImageBlend onto Qwen 2.1
+    Macro 1536 so non-stocking regions (face, hair, clothes, outlines, background) never drift to realistic.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STOCKING_QWEN21_SAM_MASK_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STOCKING_QWEN21_SAM_MASK_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STOCKING_QWEN21_SAM_MASK_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STOCKING_QWEN21_SAM_MASK_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STOCKING_QWEN21_SAM_MASK_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STOCKING_QWEN21_SAM_MASK_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3142,7 +3188,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_stocking_preview_compare_patch(commit, current_head)
                                 or reviewed_stocking_v7_mask_patch(commit, current_head)
                                 or reviewed_speed_ux_batch1_patch(commit, current_head)
-                                or reviewed_stocking_qwen21_batch2_patch(commit, current_head))
+                                or reviewed_stocking_qwen21_batch2_patch(commit, current_head)
+                                or reviewed_stocking_qwen21_sam_mask_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3179,6 +3226,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_stocking_v7_mask_patch(commit, current_head)
                           or reviewed_speed_ux_batch1_patch(commit, current_head)
                           or reviewed_stocking_qwen21_batch2_patch(commit, current_head)
+                          or reviewed_stocking_qwen21_sam_mask_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
