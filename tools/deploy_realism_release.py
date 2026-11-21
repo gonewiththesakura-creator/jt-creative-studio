@@ -3008,6 +3008,53 @@ def reviewed_stocking_v7_mask_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_SPEED_UX_BATCH1_COMMIT = "7220a8e636c985688ad6ed1f5dccaa08d74d6be8"
+REVIEWED_SPEED_UX_BATCH1_RUNTIME_SHA256 = "8124c49c5635bf44964922efcd04e9d09c9700d9f9325e210cb02bd1b9760018"
+REVIEWED_SPEED_UX_BATCH1_FRONTEND_SHA256 = "a8a103d4524d3b4e68d33afdd173b015c3c2eced3c4fc66a50e98864fd36ebcf"
+REVIEWED_SPEED_UX_BATCH1_RELEASE_PATHS_SHA256 = "a6820efc9db50cd02c9b407dddcfa27eb56e4a1b33e3bbd1bf19b38eb471ff12"
+
+
+def reviewed_speed_ux_batch1_patch(tested_commit, current_head):
+    """Accept only the reviewed 7220a8e payload (Batch 1 speed & UX cleanup).
+
+    7220a8e enforces a site-wide 24-hour history/library window for finished jobs,
+    sets MAX_FAVORITES=100 with automatic oldest eviction (both image & video favorites),
+    switches feed/library/favorite small cards to lightweight thumbnails first, and moves
+    Before/After drag-to-compare plus on-demand original loading into the unified shell lightbox.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_SPEED_UX_BATCH1_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_SPEED_UX_BATCH1_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_SPEED_UX_BATCH1_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_SPEED_UX_BATCH1_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_SPEED_UX_BATCH1_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_SPEED_UX_BATCH1_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3046,7 +3093,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_h3_pose_v2_patch(commit, current_head)
                                 or reviewed_stocking_spb_fix_patch(commit, current_head)
                                 or reviewed_stocking_preview_compare_patch(commit, current_head)
-                                or reviewed_stocking_v7_mask_patch(commit, current_head))
+                                or reviewed_stocking_v7_mask_patch(commit, current_head)
+                                or reviewed_speed_ux_batch1_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3081,6 +3129,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_stocking_spb_fix_patch(commit, current_head)
                           or reviewed_stocking_preview_compare_patch(commit, current_head)
                           or reviewed_stocking_v7_mask_patch(commit, current_head)
+                          or reviewed_speed_ux_batch1_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
