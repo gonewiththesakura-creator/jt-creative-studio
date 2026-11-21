@@ -17,12 +17,16 @@ Supports 6 independent thickness (denier) options:
   - 50d     : 50D semi-opaque velvet tights with subtle stretched knee warmth.
   - 80d     : 80D opaque thick matte velvet tights with rich microfiber texture.
 
-Pipeline (V8 — Qwen 2.1 Macro 1536):
-  LoadImage("8") -> UNETLoader(qwen_image_2.1_int8_convrot) + CLIPLoader(qwen3vl_8b_fp8_scaled)
-  + VAELoader(qwen_image_2.1_vae_bf16) -> QwenImage21Cache -> TextEncodeQwenImage21(1280/1536)
-  -> KSampler("18", euler/simple) -> VAEDecode -> SaveImage("91")
-  No SAM mask needed: Qwen 2.1 natively preserves 100% of the anime face, hair, clothes,
-  garter belts, ink outlines, and background while replacing only the stocking surface.
+Pipeline (V8.1 — Qwen 2.1 Macro 1536 + SAM Stocking-Only Hard Mask Composite):
+  LoadImage("8") -> Qwen 2.1 Macro 1536 (UNETLoader + CLIPLoader + VAELoader + QwenImage21Cache
+  + TextEncodeQwenImage21 + KSampler("18") + VAEDecode("480"))
+  -> GroundingDINO + SAM (sam_vit_b) stocking-only mask ("stockings, pantyhose, tights")
+  -> GrowMask(-4) inward erosion -> ImageBlur(2) soft interior feather
+  -> ImageCompositeMasked(destination=["8", 0], source=["480", 0], resize_source=True)
+  -> ImageBlend(light 0.55 / standard 0.85 / deep 1.00) -> SaveImage("91")
+  Every pixel outside the stocking mask (face, eyes, hair, clothes, garter belts, socks,
+  outlines, background) is physically copied bit-for-bit from original LoadImage("8"), making
+  anime-to-realistic style drift impossible while preserving Qwen 2.1's DSLR macro nylon weave.
 """
 
 CARRIER_WORKFLOW_ID = "1904136902449209346"
@@ -117,6 +121,12 @@ DENOISE_OFFSETS = {
     "deep": 0.07,
 }
 
+BLEND_FACTORS = {
+    "light": 0.55,
+    "standard": 0.85,
+    "deep": 1.0,
+}
+
 STRENGTH_PROFILES = {
     "light": {
         "resolution": 1280,
@@ -188,6 +198,8 @@ def build_graph(
     """
     _ = protect_face
     prompt, profile = _compose_prompt(preset_id, thickness=thickness, denoise_level=denoise_level, user_prompt=user_prompt)
+    level = str(denoise_level or "standard")
+    blend_factor = BLEND_FACTORS.get(level, BLEND_FACTORS["standard"])
     seed_int = abs(int(seed or 42))
 
     return {
@@ -241,8 +253,63 @@ def build_graph(
             "class_type": "VAEDecode",
             "inputs": {"vae": ["478", 0], "samples": ["18", 0]},
         },
+        # Hard physical stocking-only mask: face, hair, clothes, outlines, and background stay 100% original.
+        "60": {
+            "class_type": "GroundingDinoModelLoader (segment anything)",
+            "inputs": {"model_name": "GroundingDINO_SwinT_OGC (694MB)"},
+        },
+        "61": {
+            "class_type": "SAMModelLoader (segment anything)",
+            "inputs": {"model_name": "sam_vit_b (375MB)"},
+        },
+        "62": {
+            "class_type": "GroundingDinoSAMSegment (segment anything)",
+            "inputs": {
+                "prompt": "stockings, pantyhose, tights",
+                "threshold": 0.30,
+                "sam_model": ["61", 0],
+                "grounding_dino_model": ["60", 0],
+                "image": ["8", 0],
+            },
+        },
+        "63": {
+            "class_type": "GrowMask",
+            "inputs": {"mask": ["62", 1], "expand": -4, "tapered_corners": True},
+        },
+        "64": {
+            "class_type": "MaskToImage",
+            "inputs": {"mask": ["63", 0]},
+        },
+        "65": {
+            "class_type": "ImageBlur",
+            "inputs": {"image": ["64", 0], "blur_radius": 2, "sigma": 1.2},
+        },
+        "66": {
+            "class_type": "ImageToMask",
+            "inputs": {"image": ["65", 0], "channel": "red"},
+        },
+        "67": {
+            "class_type": "ImageCompositeMasked",
+            "inputs": {
+                "destination": ["8", 0],
+                "source": ["480", 0],
+                "x": 0,
+                "y": 0,
+                "resize_source": True,
+                "mask": ["66", 0],
+            },
+        },
+        "68": {
+            "class_type": "ImageBlend",
+            "inputs": {
+                "image1": ["8", 0],
+                "image2": ["67", 0],
+                "blend_factor": blend_factor,
+                "blend_mode": "normal",
+            },
+        },
         "91": {
             "class_type": "SaveImage",
-            "inputs": {"filename_prefix": str(filename_prefix), "images": ["480", 0]},
+            "inputs": {"filename_prefix": str(filename_prefix), "images": ["68", 0]},
         },
     }
