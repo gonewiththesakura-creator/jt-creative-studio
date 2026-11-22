@@ -3289,6 +3289,54 @@ def reviewed_stocking_inline_card_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_CREATOR_QUEUE_BATCH3_COMMIT = "5b20ff68ff5d0cd52a2fd59901ee6c6171a2ef86"
+REVIEWED_CREATOR_QUEUE_BATCH3_RUNTIME_SHA256 = "1d728c7ad00e012e9f4cda3cfd111c54ab4102d37f2d12368e3067126153db01"
+REVIEWED_CREATOR_QUEUE_BATCH3_FRONTEND_SHA256 = "0394ef60bbb6d2c2470fdb2f39d219d82b6f03153bb13864c959128ede951f9d"
+REVIEWED_CREATOR_QUEUE_BATCH3_RELEASE_PATHS_SHA256 = "9c3eb175f8442901f9dd868480ed3c2b14c8620c0e9264b7061e3ffb8f95abbd"
+
+
+def reviewed_creator_queue_batch3_patch(tested_commit, current_head):
+    """Accept only the reviewed 5b20ff6 Batch 3 payload (Creator cloud generation & single-refine queue).
+
+    5b20ff6 replaces 429 busy rejections on Creator `/` cloud generation (/api/generate) and single-image
+    stocking refine (/api/stocking-generate) with server-side FIFO queueing (creator_queued), dispatches
+    queued jobs via dispatch_video_queue + run_job completion hook, exposes queue_position in /api/jobs,
+    adds POST /api/creator-queue (cancel with instant membership quota refund), and renders queued badges
+    and cancel buttons directly on Creator feed cards.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_CREATOR_QUEUE_BATCH3_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_CREATOR_QUEUE_BATCH3_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_CREATOR_QUEUE_BATCH3_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_CREATOR_QUEUE_BATCH3_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_CREATOR_QUEUE_BATCH3_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_CREATOR_QUEUE_BATCH3_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3333,7 +3381,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_stocking_qwen21_sam_mask_patch(commit, current_head)
                                 or reviewed_stocking_segformer_v82_patch(commit, current_head)
                                 or reviewed_stocking_segformer_v83_patch(commit, current_head)
-                                or reviewed_stocking_inline_card_patch(commit, current_head))
+                                or reviewed_stocking_inline_card_patch(commit, current_head)
+                                or reviewed_creator_queue_batch3_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3374,6 +3423,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_stocking_segformer_v82_patch(commit, current_head)
                           or reviewed_stocking_segformer_v83_patch(commit, current_head)
                           or reviewed_stocking_inline_card_patch(commit, current_head)
+                          or reviewed_creator_queue_batch3_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
