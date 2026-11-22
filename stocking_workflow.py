@@ -17,18 +17,18 @@ Supports 6 independent thickness (denier) options:
   - 50d     : 50D semi-opaque velvet tights with subtle stretched knee warmth.
   - 80d     : 80D opaque thick matte velvet tights with rich microfiber texture.
 
-Pipeline (V8.2 — Qwen 2.1 Macro 1536 + SegformerB2ClothesUltra Pixel-Level Leg/Stocking Mask):
+Pipeline (V8.3 — Qwen 2.1 Macro 1536 + SegformerB2ClothesUltra Hole-Closed Leg/Stocking Mask):
   LoadImage("8") -> Qwen 2.1 Macro 1536 (UNETLoader + CLIPLoader + VAELoader + QwenImage21Cache
   + TextEncodeQwenImage21 + KSampler("18") + VAEDecode("480"))
   -> LayerMask: SegformerB2ClothesUltra (18-class pixel-wise semantic parser: ONLY left_leg,
      right_leg, pants = True; face/hair/upper_clothes/skirt/dress/arms/shoes = False)
-  -> GrowMask(+4) close tiny specular highlight holes -> GrowMask(-7) net -3px inward erosion
-  -> ImageBlur(2) soft interior feather
+  -> GrowMask(+24) deep morphological closing (fills 10-35px cel-shading crescent holes &
+     knee-edge shadow bites) -> GrowMask(-25) net -1px inward edge guard
+  -> ImageBlur(3, sigma=1.5) soft boundary feather
   -> ImageCompositeMasked(destination=["8", 0], source=["480", 0], resize_source=True)
   -> ImageBlend(light 0.55 / standard 0.85 / deep 1.00) -> SaveImage("91")
-  Replaces GroundingDINO+SAM (which misfired full-body bounding boxes on certain 768x1360 poses).
-  SegFormer pixel-level softmax makes upper-body/face/hair/clothes style drift architecturally
-  impossible while cutting segmentation latency to ~3s.
+  Replaces GroundingDINO+SAM (which misfired full-body bounding boxes on certain 768x1360 poses)
+  and eliminates V8.2's unclosed cel-shading spots caused by GrowMask(+4)/GrowMask(-7).
 """
 
 CARRIER_WORKFLOW_ID = "1904136902449209346"
@@ -287,14 +287,15 @@ def build_graph(
                 "max_megapixels": 2.0,
             },
         },
-        # Morphological close (+4 then -7 = net -3px inward) fills tiny highlight gaps while protecting edges.
+        # Deep morphological close (+24 then -25 = net -1px inward) eliminates 10-35px cel-shading
+        # crescent holes & knee-edge shadow spots without expanding convex skirt/shorts/outer edges.
         "71": {
             "class_type": "GrowMask",
-            "inputs": {"mask": ["70", 1], "expand": 4, "tapered_corners": True},
+            "inputs": {"mask": ["70", 1], "expand": 24, "tapered_corners": True},
         },
         "63": {
             "class_type": "GrowMask",
-            "inputs": {"mask": ["71", 0], "expand": -7, "tapered_corners": True},
+            "inputs": {"mask": ["71", 0], "expand": -25, "tapered_corners": True},
         },
         "64": {
             "class_type": "MaskToImage",
@@ -302,7 +303,7 @@ def build_graph(
         },
         "65": {
             "class_type": "ImageBlur",
-            "inputs": {"image": ["64", 0], "blur_radius": 2, "sigma": 1.2},
+            "inputs": {"image": ["64", 0], "blur_radius": 3, "sigma": 1.5},
         },
         "66": {
             "class_type": "ImageToMask",

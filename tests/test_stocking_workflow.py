@@ -40,8 +40,9 @@ def test_stocking_graph_all_combinations_valid():
                 assert g["70"]["class_type"] == "LayerMask: SegformerB2ClothesUltra"
                 assert g["70"]["inputs"]["left_leg"] is True and g["70"]["inputs"]["right_leg"] is True and g["70"]["inputs"]["pants"] is True
                 assert g["70"]["inputs"]["face"] is False and g["70"]["inputs"]["hair"] is False and g["70"]["inputs"]["upper_clothes"] is False and g["70"]["inputs"]["skirt"] is False
-                assert g["71"]["class_type"] == "GrowMask" and g["71"]["inputs"]["expand"] == 4
-                assert g["63"]["class_type"] == "GrowMask" and g["63"]["inputs"]["expand"] == -7
+                assert g["71"]["class_type"] == "GrowMask" and g["71"]["inputs"]["expand"] == 24
+                assert g["63"]["class_type"] == "GrowMask" and g["63"]["inputs"]["expand"] == -25
+                assert g["65"]["class_type"] == "ImageBlur" and g["65"]["inputs"]["blur_radius"] == 3
                 assert g["67"]["class_type"] == "ImageCompositeMasked"
                 assert g["67"]["inputs"]["destination"] == ["8", 0] and g["67"]["inputs"]["source"] == ["480", 0]
                 assert g["67"]["inputs"]["resize_source"] is True
