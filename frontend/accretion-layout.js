@@ -4,7 +4,7 @@
 // code keeps its own elements, ids and handlers. Values change only through the
 // same input/change events a person would fire, or a click on an existing button.
 import {accountFetch} from './api.js';
-import {addFavorite, fetchPrompt, openLightbox, openStockingRefineModal, sendImageTo, toast} from './media-actions.js';
+import {addFavorite, cancelCreatorQueued, fetchPrompt, openLightbox, openStockingRefineModal, sendImageTo, toast} from './media-actions.js';
 
 const PATHS = {
  shuffle:'<path d="M4 7h3.2c4.3 0 5.3 10 9.6 10H20"/><path d="M4 17h3.2c1.6 0 2.7-1.4 3.6-3.2M13.2 10.2C14.1 8.4 15.2 7 16.8 7H20"/><path d="m17.5 4.5 2.5 2.5-2.5 2.5M17.5 14.5l2.5 2.5-2.5 2.5"/>',
@@ -662,7 +662,9 @@ function feed(root, body, {reuse, engineButton}) {
   if (flaky.has(cur.thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>尚未确认原文件失效，可稍后重新加载</small><button type="button" class="acc-ghost" data-reload="${esc(cur.thumb)}">${icon('refresh')}重新加载</button></div></figure>`;
   const multi = slides.length > 1;
   const statusPill = activeRefine
-   ? `<span class="acc-tag acc-refine-busy acc-shot-tl">${icon('spark')}精修中${activeRefine.progress_pct > 0 ? ' ' + Math.round(activeRefine.progress_pct) + '%' : ''}</span>`
+   ? (activeRefine.status === 'queued'
+      ? `<span class="acc-tag acc-refine-busy acc-shot-tl">${icon('spark')}精修排队 · 第 ${activeRefine.queue_position || 1} 位<button type="button" class="acc-q-x" data-cancel-queue="${esc(activeRefine.job_id)}" title="取消这次丝袜精修排队" aria-label="取消排队">×</button></span>`
+      : `<span class="acc-tag acc-refine-busy acc-shot-tl">${icon('spark')}精修中${activeRefine.progress_pct > 0 ? ' ' + Math.round(activeRefine.progress_pct) + '%' : ''}</span>`)
    : (failedRefine ? `<span class="acc-tag acc-tag-bad acc-shot-tl" title="${esc(failedRefine.error || '丝袜精修失败')}">${icon('alert')}精修失败</span>` : '');
   const versionPill = multi ? `<span class="acc-tag acc-cmp-tr">${esc(cur.tag)} · ${active + 1}/${slides.length}</span>` : '';
   const navBtns = multi
@@ -679,15 +681,18 @@ function feed(root, body, {reuse, engineButton}) {
      + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(cur.full)}" data-src="${esc(cur.src)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
    + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(cur.src)}" data-full="${esc(cur.full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
  }
- function pendingShot(ratio, pct, note) {
-  return `<div class="acc-shot pending" style="${ratio}"><div class="acc-prog"><b>${pct > 0 ? Math.round(pct) + '%' : '排队中'}</b><div class="acc-bar"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%"></i></div>${note ? `<small>${esc(note)}</small>` : ''}</div></div>`;
+ function pendingShot(ratio, pct, note, queuedPos = 0) {
+  const head = queuedPos > 0 ? `排队 · 第 ${queuedPos} 位` : (pct > 0 ? Math.round(pct) + '%' : '生成中');
+  return `<div class="acc-shot pending${queuedPos > 0 ? ' queued' : ''}" style="${ratio}"><div class="acc-prog"><b>${head}</b><div class="acc-bar"><i style="width:${queuedPos > 0 ? 0 : Math.max(0, Math.min(100, pct || 0))}%"></i></div>${note ? `<small>${esc(note)}</small>` : ''}</div></div>`;
  }
  function group(job, engine, items, prompt, clearable = false) {
   const dims = job.width && job.height ? job.width + '×' + job.height : '';
   const variant = job.style_variant === 'style_only' ? ' · 仅画风' : '';
+  const isQueued = job.status === 'queued' && job.creator_queued && job.id;
   return `<section class="acc-group" data-job="${esc(job.id || '')}"><div class="acc-group-head"><time>${esc(clock(createdMs(job)) || '刚刚')}</time>`
    + `<span class="acc-tag acc-tag-acc">${esc(styleName(job.style_id))}${variant}</span>${dims ? `<span class="acc-tag acc-mono">${dims}</span>` : ''}`
-   + `<span class="acc-tag">${icon(ENGINE_ICON[engine])}${ENGINE_NAME[engine]}</span><span class="acc-grow"></span>`
+   + `<span class="acc-tag">${icon(ENGINE_ICON[engine])}${ENGINE_NAME[engine]}</span>${isQueued ? `<span class="acc-tag acc-refine-busy">排队 · 第 ${job.queue_position || 1} 位</span>` : ''}<span class="acc-grow"></span>`
+   + (isQueued ? `<button type="button" class="acc-ghost acc-ghost-bad" data-cancel-queue="${esc(job.id)}" title="取消排队并退回额度">${icon('x')}取消排队</button>` : '')
    + (job.id ? `<button type="button" class="acc-ghost" data-reuse="${esc(job.id)}">${icon('refresh')}复用参数</button>` : '')
    + (prompt && job.id ? `<button type="button" class="acc-ghost" data-copy="${esc(job.id)}">${icon('copy')}复制提示词</button>` : '')
    + (clearable && job.id ? `<button type="button" class="acc-ghost acc-ghost-bad" data-dismiss="${esc(job.id)}" title="从结果流和作品库里清除这条记录">${icon('x')}清除</button>` : '')
@@ -719,10 +724,13 @@ function feed(root, body, {reuse, engineButton}) {
    const engine = backendOf(job);
    if (source !== 'all' && source !== engine) continue;
    const status = String(job.status || ''), ratio = job.width && job.height ? `aspect-ratio:${job.width}/${job.height}` : '';
+   if (status === 'cancelled') continue;
    let items, clearable = false;
    if (status === 'error' || status === 'failed') {
     clearable = true;
     items = `<div class="acc-shot failed" style="${ratio}"><span class="acc-tag acc-tag-bad acc-shot-tl">${icon('alert')}失败</span><div class="acc-prog"><span>${esc(styleName(job.style_id))}</span><small>${esc(job.error || '生成失败')}</small><button type="button" class="acc-ghost" data-retry="${esc(job.id)}">${icon('refresh')}重试</button></div></div>`;
+   } else if (status === 'queued') {
+    items = Array.from({length: Number(job.batch) || 1}, () => pendingShot(ratio, 0, '前方任务完成后自动开始', Number(job.queue_position) || 1)).join('');
    } else if (!FINISHED.has(status)) {
     items = Array.from({length: Number(job.batch) || 1}, () => pendingShot(ratio, Number(job.progress_pct) || 0, state[engine] ? statusText(engine) : '')).join('');
    } else {
@@ -749,9 +757,14 @@ function feed(root, body, {reuse, engineButton}) {
   }
   if (stale.length) parts.unshift(`<div class="acc-feed-tools">${icon('alert')}<span>有 ${stale.length} 条出错或图片已失效的记录</span><span class="acc-grow"></span><button type="button" class="acc-ghost acc-ghost-bad" data-dismiss-all>${icon('x')}全部清除</button></div>`);
   html(groupsBox, parts.join('') || `<div class="acc-emptybox">${icon('image')}<h3>${source === 'all' ? '还没有作品' : '这个通道还没有作品'}</h3><p>${source === 'all' ? '在下方输入台选好画风和人物后生成，结果会出现在这里。' : `在下方输入台选择「${ENGINE_NAME[source]}」通道后生成，结果会出现在这里。`}</p></div>`);
-  const running = sorted.reduce((n, job) => n + (!FINISHED.has(String(job.status)) ? 1 : 0) + (job.stocking_refines || []).filter(r => !FINISHED.has(String(r.status || ''))).length, 0) || Object.values(state).filter(Boolean).length;
+  const queuedCount = sorted.reduce((n, job) => n + (String(job.status) === 'queued' ? 1 : 0) + (job.stocking_refines || []).filter(r => String(r.status || '') === 'queued').length, 0);
+  const runningCount = sorted.reduce((n, job) => n + (!FINISHED.has(String(job.status)) && String(job.status) !== 'queued' ? 1 : 0) + (job.stocking_refines || []).filter(r => !FINISHED.has(String(r.status || '')) && String(r.status || '') !== 'queued').length, 0) || Object.values(state).filter(Boolean).length;
   const tag = document.getElementById('shellRun');
-  if (tag) { text(tag.querySelector('span') || tag, running ? running + ' 个任务生成中' : ''); tag.hidden = !running; }
+  if (tag) {
+   const label = runningCount && queuedCount ? `${runningCount} 运行 · ${queuedCount} 排队` : (queuedCount ? `${queuedCount} 个任务排队中` : (runningCount ? `${runningCount} 个任务生成中` : ''));
+   text(tag.querySelector('span') || tag, label);
+   tag.hidden = !(runningCount || queuedCount);
+  }
   schedule();
  }
  async function dismiss(ids, button) {
@@ -784,8 +797,15 @@ function feed(root, body, {reuse, engineButton}) {
  addEventListener('jt:creator-cleared', () => load());
  addEventListener('jt:stocking-refined', () => { load(); settled(); });
  box.addEventListener('click', event => {
-  const target = event.target.closest('[data-slide],[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
+  const target = event.target.closest('[data-cancel-queue],[data-slide],[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
+  if (target.dataset.cancelQueue) {
+   if (target.dataset.state === 'saving') return;
+   target.dataset.state = 'saving';
+   cancelCreatorQueued(target.dataset.cancelQueue)
+    .then(() => { toast('已取消排队，额度已退回'); load(); settled(); }, error => { delete target.dataset.state; toast(error.message, true); });
+   return;
+  }
   if (target.dataset.slide) {
    const key = target.dataset.cardKey, rec = renderedCards.get(key);
    if (rec && rec.slides.length > 1) {

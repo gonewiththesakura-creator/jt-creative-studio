@@ -348,7 +348,7 @@ class MembershipGateway:
             kind = "video" if job.get("style_id") == "video" else "image"
             self.store.reserve_job(user["id"], job["id"], kind, 1 if kind == "video" else max(1, int(job.get("batch") or 1)),
                                    job.get("generation_backend", "cloud"))
-            if not job.get("video_queued"):
+            if not (job.get("video_queued") or job.get("creator_queued")):
                 try:
                     self.store.start_job(job["id"])
                 except MembershipError:

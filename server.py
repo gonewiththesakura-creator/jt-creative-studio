@@ -1352,7 +1352,9 @@ def scoped_history_jobs(jobs, scope=None, style=None, limit=12, before=None):
                 seen.add(pid)
                 cur = pool_by_id[pid]
             return bool(seen)
-        ordered = [job for job in ordered if job.get("workflow") == "anima02" and not _has_creator_parent(job)]
+        ordered = [job for job in ordered if job.get("workflow") == "anima02"
+                   and not (job.get("creator_queued") and job.get("status") == "cancelled")
+                   and not _has_creator_parent(job)]
         if style is not None:
             if style not in STYLE_PRESETS:
                 return []
@@ -4231,6 +4233,31 @@ def dispatch_video_queue():
                 save_jobs()
                 raise
             free -= 1
+        creator_waiting = sorted(
+            (j for j in _jobs.values() if j.get('creator_queued') and j.get('status') == 'queued'),
+            key=lambda j: (j.get('queue_order', j.get('created', 0)), j.get('created', 0), j.get('id', '')),
+        )
+        for job in creator_waiting:
+            if free <= 0:
+                break
+            if _membership.enabled and job.get('membership_reserved'):
+                try:
+                    _membership.store.start_job(job['id'])
+                except MembershipError as error:
+                    if error.code != 'concurrency_limit':
+                        job.update(status='error', error=str(error), provider_status='MEMBERSHIP_REJECTED')
+                        _membership.settle(job)
+                        save_jobs()
+                    continue
+            job.update(status='running', provider_status='DISPATCHING', dispatch_started=time.time())
+            save_jobs()
+            try:
+                threading.Thread(target=run_job, args=(job,), daemon=True).start()
+            except Exception:
+                job.update(status='queued', provider_status='QUEUED', dispatch_started=None)
+                save_jobs()
+                raise
+            free -= 1
 
 
 def video_queue_loop():
@@ -4740,6 +4767,10 @@ def run_job(job):
     job["elapsed"] = round(time.time() - t0, 1)
     with _lock_jobs:
         save_jobs()
+    if job.get("membership_reserved"):
+        _membership.settle(job)
+    if job.get("generation_backend", "cloud") == "cloud":
+        threading.Thread(target=dispatch_video_queue, daemon=True).start()
     if job.get("status") == "done" and job.get("generation_backend") == "local":
         threading.Thread(target=archive_local_originals, args=(job,), daemon=True).start()
 
@@ -5529,10 +5560,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "api_upstream_model", "api_upstream_quality", "api_upstream_size",
                     "api_provider_size",
                     "media", "params", "history_cleared", "task_cleared", "gallery_cleared",
-                    "client_request_id", "h3_prompt",
+                    "client_request_id", "h3_prompt", "creator_queued",
                     "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                 )
                 j = {k: src.get(k) for k in allowed}
+                if src.get("creator_queued") and src.get("status") == "queued":
+                    c_wait = sorted(
+                        (row for row in _jobs.values() if row.get("creator_queued") and row.get("status") == "queued"),
+                        key=lambda row: (row.get("queue_order", row.get("created", 0)), row.get("created", 0), row.get("id", "")),
+                    )
+                    for idx_q, row_q in enumerate(c_wait, 1):
+                        if row_q.get("id") == src.get("id"):
+                            j["queue_position"] = idx_q
+                            break
                 j.update(public_rh_billing(src))
                 j['images'] = public_job_images(src)
                 j["error"] = public_job_error(src)
@@ -5603,10 +5643,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     except (ValueError, TypeError, IndexError, KeyError):
                         return self._send(400, b'{"error":"invalid history cursor"}')
                 sources = scoped_history_jobs(owned_sources, scope, style, limit=limit, before=before)
+                creator_queue_positions = {
+                    row.get("id"): idx_q
+                    for idx_q, row in enumerate(
+                        sorted(
+                            (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
+                            key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
+                        ),
+                        1,
+                    )
+                }
                 refines_by_parent = {}
                 if scope in (None, "creator"):
                     owned_by_id = {str(x.get("id") or ""): x for x in owned_sources if x.get("id")}
                     for child in sorted(owned_sources, key=lambda r: (r.get("created") or 0, str(r.get("id") or ""))):
+                        if child.get("status") == "cancelled":
+                            continue
                         if not isinstance(child.get("stocking_refine_source"), dict):
                             continue
                         cur, root_jid, root_idx, seen_ids = child, None, 0, set()
@@ -5634,6 +5686,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             "provider_status": child.get("provider_status") or "",
                             "error": public_job_error(child),
                             "created": child.get("created"),
+                            "creator_queued": bool(child.get("creator_queued")),
+                            "queue_position": creator_queue_positions.get(child.get("id")),
                             "stocking_preset": child.get("stocking_preset") or "auto_preserve",
                             "stocking_thickness": child.get("stocking_thickness") or "default",
                             "stocking_strength": child.get("stocking_strength") or "standard",
@@ -5656,10 +5710,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         "api_prompt_compacted", "api_upstream_prompt_chars",
                         "api_upstream_model", "api_upstream_quality", "api_upstream_size",
                         "api_provider_size",
-                        "client_request_id", "history_cleared", "task_cleared", "gallery_cleared", "h3_prompt",
+                        "client_request_id", "history_cleared", "task_cleared", "gallery_cleared", "h3_prompt", "creator_queued",
                         "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                     )
                     j = {k: src.get(k) for k in allowed}
+                    if src.get("id") in creator_queue_positions:
+                        j["queue_position"] = creator_queue_positions[src["id"]]
                     j.update(public_rh_billing(src))
                     j['images'] = public_job_images(src)
                     j["error"] = public_job_error(src)
@@ -6608,10 +6664,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             finally:
                 _comfy_start_lock.release()
+        if path == "/api/creator-queue":
+            if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
+            try: body = self._read_json(4096)
+            except Exception: return self._send(400, b'{"error":"bad json"}')
+            if not isinstance(body, dict): return self._send(400, b'{"error":"bad json"}')
+            session_id = self._require_session()
+            if not session_id:
+                return
+            action = str(body.get("action") or "").strip()
+            jid = str(body.get("job_id") or "").strip()
+            if action != "cancel" or not jid:
+                return self._send(400, json.dumps({"error": "不支持的排队操作"}, ensure_ascii=False).encode())
+            with _admission_lock, _lock_jobs:
+                job = _jobs.get(jid)
+                if not job or not job.get("creator_queued") or not session_owns_record(session_id, job):
+                    return self._send(404, json.dumps({"error": "排队任务不存在"}, ensure_ascii=False).encode())
+                if job.get("status") != "queued":
+                    return self._send(409, json.dumps({"error": "任务已开始运行或已结束，无法取消排队"}, ensure_ascii=False).encode())
+                job.update(status="cancelled", provider_status="CANCELLED", error=None, cancel_confirmed_at=time.time())
+                _membership.settle(job)
+                save_jobs()
+            return self._send(200, json.dumps({"ok": True, "job_id": jid}).encode())
         if path == "/api/stocking-generate":
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
-            if _release_draining:
-                return self._send(503, json.dumps({"error": "服务正在准备更新，请稍后再提交"}, ensure_ascii=False).encode())
             try: body = self._read_json()
             except Exception: return self._send(400, b'{"error":"bad json"}')
             if not isinstance(body, dict): return self._send(400, b'{"error":"bad json"}')
@@ -6630,77 +6706,103 @@ class Handler(http.server.BaseHTTPRequestHandler):
             stocking_strength = str(body.get("stocking_strength") or "standard").strip()
             if stocking_strength not in stocking_workflow.DENOISE_OFFSETS:
                 return self._send(400, b'{"error":"unknown stocking_strength"}')
-            with _lock_jobs:
-                src_job = _jobs.get(src_jid)
-                if not src_job or src_job.get("status") != "done" or not session_owns_record(session_id, src_job):
-                    return self._send(404, b'{"error":"completed job not found"}')
-                src_images = src_job.get("images") or []
-                if idx < 0 or idx >= len(src_images):
-                    return self._send(400, b'{"error":"bad image_index"}')
-                target_idx = idx
-                target_im = src_images[target_idx]
-                if target_im.get("stage_id") == "stocking_refined":
-                    partner = target_im.get("compare_with")
-                    if isinstance(partner, int) and 0 <= partner < len(src_images):
-                        target_idx = partner
-                        target_im = src_images[partner]
-                is_img = remote_output_is_image(target_im) if target_im.get("remote") else not str(target_im.get("file_type") or "").lower().startswith(("video/", "mp4", "mov", "webm"))
-                if not is_img or not target_im.get("url"):
-                    return self._send(400, b'{"error":"target is not an image"}')
-                src_snapshot = dict(src_job)
-                target_copy = dict(target_im)
-                root_jid, root_idx = src_jid, target_idx
-                cur_src, seen_src = src_job, {src_jid}
-                for _ in range(8):
-                    ref_parent = cur_src.get("stocking_refine_source")
-                    if not isinstance(ref_parent, dict):
-                        break
-                    p_jid = str(ref_parent.get("job_id") or "")
-                    p_idx = int(ref_parent.get("image_index") or 0)
-                    p_job = _jobs.get(p_jid)
-                    if not p_jid or p_jid in seen_src or not p_job or p_job.get("status") != "done" or not session_owns_record(session_id, p_job):
-                        break
-                    p_imgs = p_job.get("images") or []
-                    if p_idx < 0 or p_idx >= len(p_imgs):
-                        break
-                    seen_src.add(p_jid)
-                    root_jid, root_idx = p_jid, p_idx
-                    cur_src = p_job
-            active_id = self._running_job_id("cloud")
-            if active_id:
-                return self._send(429, json.dumps({"error": "已有云端任务正在运行，请等待完成后再精修"}, ensure_ascii=False).encode())
-            w = WORKFLOWS.get("anima02") or {"name": "丝袜精修"}
-            seed = secrets.randbelow(2**53 - 1) + 1
-            job = {
-                "id": uuid.uuid4().hex[:12], "workflow": "anima02",
-                "prompt": str(src_snapshot.get("prompt") or ""),
-                "negative_prompt": str(src_snapshot.get("negative_prompt") or ""),
-                "prompt_mode": str(src_snapshot.get("prompt_mode") or "options"),
-                "width": src_snapshot.get("width") or 768, "height": src_snapshot.get("height") or 1024,
-                "batch": 1, "hd": 0, "seed": seed, "seed_mode": "random",
-                "status": "running", "progress": 0, "progress_pct": 0, "images": [],
-                "prompt_ids": [], "error": None, "elapsed": None, "created": time.time(),
-                "wf_name": w["name"], "submit_started": None, "provider_started": None,
-                "provider_finished": None, "download_started": None, "download_finished": None,
-                "style_id": src_snapshot.get("style_id") or "cold",
-                "style_variant": src_snapshot.get("style_variant") or "character_bound",
-                "mode": src_snapshot.get("mode") or "original",
-                "stocking_preset": stocking_preset,
-                "stocking_thickness": stocking_thickness,
-                "stocking_strength": stocking_strength,
-                "stocking_refine_source": {"job_id": root_jid, "image_index": root_idx, "image": target_copy},
-                "sequence_mode": "off", "generation_backend": "cloud",
-                "request_session_hash": _session_hash(session_id),
-                "seed_supported": True, "comfy_prompt_id": None,
-                "transfer_index": 0, "transfer_total": 0,
-                "transfer_started": None, "transfer_finished": None,
-                "selection_snapshot": public_selection_snapshot(src_snapshot.get("selection_snapshot") or {}),
-            }
-            quota_status = register_billable_job(job, session_id)
-            if self._billable_quota_rejection(quota_status):
-                return
-            threading.Thread(target=run_job, args=(job,), daemon=True).start()
-            return self._send(200, json.dumps({"job_id": job["id"]}).encode())
+            with _admission_lock, _submit_locks["cloud"]:
+                if _release_draining:
+                    return self._send(503, json.dumps({"error": "服务正在准备更新，请稍后再提交"}, ensure_ascii=False).encode())
+                with _lock_jobs:
+                    src_job = _jobs.get(src_jid)
+                    if not src_job or src_job.get("status") != "done" or not session_owns_record(session_id, src_job):
+                        return self._send(404, b'{"error":"completed job not found"}')
+                    src_images = src_job.get("images") or []
+                    if idx < 0 or idx >= len(src_images):
+                        return self._send(400, b'{"error":"bad image_index"}')
+                    target_idx = idx
+                    target_im = src_images[target_idx]
+                    if target_im.get("stage_id") == "stocking_refined":
+                        partner = target_im.get("compare_with")
+                        if isinstance(partner, int) and 0 <= partner < len(src_images):
+                            target_idx = partner
+                            target_im = src_images[partner]
+                    is_img = remote_output_is_image(target_im) if target_im.get("remote") else not str(target_im.get("file_type") or "").lower().startswith(("video/", "mp4", "mov", "webm"))
+                    if not is_img or not target_im.get("url"):
+                        return self._send(400, b'{"error":"target is not an image"}')
+                    src_snapshot = dict(src_job)
+                    target_copy = dict(target_im)
+                    root_jid, root_idx = src_jid, target_idx
+                    cur_src, seen_src = src_job, {src_jid}
+                    for _ in range(8):
+                        ref_parent = cur_src.get("stocking_refine_source")
+                        if not isinstance(ref_parent, dict):
+                            break
+                        p_jid = str(ref_parent.get("job_id") or "")
+                        p_idx = int(ref_parent.get("image_index") or 0)
+                        p_job = _jobs.get(p_jid)
+                        if not p_jid or p_jid in seen_src or not p_job or p_job.get("status") != "done" or not session_owns_record(session_id, p_job):
+                            break
+                        p_imgs = p_job.get("images") or []
+                        if p_idx < 0 or p_idx >= len(p_imgs):
+                            break
+                        seen_src.add(p_jid)
+                        root_jid, root_idx = p_jid, p_idx
+                        cur_src = p_job
+                    waiting_creator = sorted(
+                        (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
+                        key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
+                    )
+                    own_waiting = sum(1 for r in waiting_creator if session_owns_record(session_id, r))
+                    if len(waiting_creator) >= 50 or own_waiting >= 20:
+                        return self._send(429, json.dumps({"error": "创作排队已满，请等待已有任务完成后再提交"}, ensure_ascii=False).encode())
+                    used_cloud = sum(bool(_cloud_slot_used(r)) for r in _jobs.values())
+                    should_queue = used_cloud >= VIDEO_MAX_CONCURRENT or bool(waiting_creator)
+                    next_order = max((float(r.get("queue_order") or 0) for r in waiting_creator), default=0.0) + 1.0
+                w = WORKFLOWS.get("anima02") or {"name": "丝袜精修"}
+                seed = secrets.randbelow(2**53 - 1) + 1
+                job = {
+                    "id": uuid.uuid4().hex[:12], "workflow": "anima02",
+                    "prompt": str(src_snapshot.get("prompt") or ""),
+                    "negative_prompt": str(src_snapshot.get("negative_prompt") or ""),
+                    "prompt_mode": str(src_snapshot.get("prompt_mode") or "options"),
+                    "width": src_snapshot.get("width") or 768, "height": src_snapshot.get("height") or 1024,
+                    "batch": 1, "hd": 0, "seed": seed, "seed_mode": "random",
+                    "status": "queued" if should_queue else "running",
+                    "provider_status": "QUEUED" if should_queue else None,
+                    "creator_queued": bool(should_queue),
+                    "queue_order": next_order if should_queue else None,
+                    "progress": 0, "progress_pct": 0, "images": [],
+                    "prompt_ids": [], "error": None, "elapsed": None, "created": time.time(),
+                    "wf_name": w["name"], "submit_started": None, "provider_started": None,
+                    "provider_finished": None, "download_started": None, "download_finished": None,
+                    "style_id": src_snapshot.get("style_id") or "cold",
+                    "style_variant": src_snapshot.get("style_variant") or "character_bound",
+                    "mode": src_snapshot.get("mode") or "original",
+                    "stocking_preset": stocking_preset,
+                    "stocking_thickness": stocking_thickness,
+                    "stocking_strength": stocking_strength,
+                    "stocking_refine_source": {"job_id": root_jid, "image_index": root_idx, "image": target_copy},
+                    "sequence_mode": "off", "generation_backend": "cloud",
+                    "request_session_hash": _session_hash(session_id),
+                    "seed_supported": True, "comfy_prompt_id": None,
+                    "transfer_index": 0, "transfer_total": 0,
+                    "transfer_started": None, "transfer_finished": None,
+                    "selection_snapshot": public_selection_snapshot(src_snapshot.get("selection_snapshot") or {}),
+                }
+                quota_status = register_billable_job(job, session_id)
+                if quota_status and quota_status.get("code") == "concurrency_limit" and not should_queue:
+                    job["id"] = uuid.uuid4().hex[:12]
+                    job["status"] = "queued"
+                    job["provider_status"] = "QUEUED"
+                    job["creator_queued"] = True
+                    job["queue_order"] = next_order
+                    should_queue = True
+                    quota_status = register_billable_job(job, session_id)
+                if self._billable_quota_rejection(quota_status):
+                    return
+                if not should_queue:
+                    threading.Thread(target=run_job, args=(job,), daemon=True).start()
+                    return self._send(200, json.dumps({"job_id": job["id"], "status": "running"}).encode())
+                return self._send(200, json.dumps({
+                    "job_id": job["id"], "status": "queued", "queue_position": len(waiting_creator) + 1,
+                }).encode())
         if path != "/api/generate":
             return self._send(404, b'{"error":"not found"}')
         if not self._auth():
@@ -6858,17 +6960,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(409, json.dumps({
                     "error": "client_request_id already used with different request payload",
                 }).encode(), headers=response_headers)
-            active_id = self._running_job_id(generation_backend)
-            if active_id:
-                return self._send(429, json.dumps({
-                    "error": "已有任务正在运行，请等待完成后再提交",
-                }, ensure_ascii=False).encode(), headers=response_headers)
+            should_queue_cloud = False
+            waiting_creator = []
+            next_order = 1.0
+            if generation_backend == "cloud":
+                with _lock_jobs:
+                    waiting_creator = sorted(
+                        (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
+                        key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
+                    )
+                    own_waiting = sum(1 for r in waiting_creator if session_owns_record(session_id, r))
+                    if len(waiting_creator) >= 50 or own_waiting >= 20:
+                        return self._send(429, json.dumps({
+                            "error": "创作排队已满，请等待已有任务完成后再提交",
+                        }, ensure_ascii=False).encode(), headers=response_headers)
+                    used_cloud = sum(bool(_cloud_slot_used(r)) for r in _jobs.values())
+                    should_queue_cloud = used_cloud >= VIDEO_MAX_CONCURRENT or bool(waiting_creator)
+                    next_order = max((float(r.get("queue_order") or 0) for r in waiting_creator), default=0.0) + 1.0
+            else:
+                active_id = self._running_job_id(generation_backend)
+                if active_id:
+                    return self._send(429, json.dumps({
+                        "error": "已有任务正在运行，请等待完成后再提交",
+                    }, ensure_ascii=False).encode(), headers=response_headers)
             job = {"id": uuid.uuid4().hex[:12], "workflow": wf, "prompt": prompt,
                    "negative_prompt": negative_prompt, "prompt_mode": prompt_mode,
                    "width": width, "height": height, "batch": batch, "hd": hd,
                    "seed": seed, "seed_mode": seed_mode, "loras": loras, "lora_strengths": lora_strengths,
                    "trigger": trigger, "translate": translate,
-                   "status": "running", "progress": 0, "progress_pct": 0, "images": [],
+                   "status": "queued" if should_queue_cloud else "running",
+                   "provider_status": "QUEUED" if should_queue_cloud else None,
+                   "creator_queued": bool(should_queue_cloud),
+                   "queue_order": next_order if should_queue_cloud else None,
+                   "progress": 0, "progress_pct": 0, "images": [],
                    "prompt_ids": [], "error": None, "elapsed": None,
                    "created": time.time(), "wf_name": w["name"],
                    "submit_started": None, "provider_started": None,
@@ -6909,14 +7033,27 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     })}
             if _membership.enabled or generation_backend in ("cloud", "api"):
                 quota_status = register_billable_job(job, session_id)
+                if (generation_backend == "cloud" and quota_status
+                        and quota_status.get("code") == "concurrency_limit" and not should_queue_cloud):
+                    job["id"] = uuid.uuid4().hex[:12]
+                    job["status"] = "queued"
+                    job["provider_status"] = "QUEUED"
+                    job["creator_queued"] = True
+                    job["queue_order"] = next_order
+                    should_queue_cloud = True
+                    quota_status = register_billable_job(job, session_id)
                 if self._billable_quota_rejection(quota_status):
                     return
             else:
                 with _lock_jobs:
                     _jobs[job["id"]] = job
                     save_jobs()
+            if should_queue_cloud:
+                return self._send(200, json.dumps({
+                    "job_id": job["id"], "status": "queued", "queue_position": len(waiting_creator) + 1,
+                }).encode(), headers=response_headers)
             threading.Thread(target=run_job, args=(job,), daemon=True).start()
-            self._send(200, json.dumps({"job_id": job["id"]}).encode(), headers=response_headers)
+            self._send(200, json.dumps({"job_id": job["id"], "status": "running"}).encode(), headers=response_headers)
 
 def main():
     global TOKEN

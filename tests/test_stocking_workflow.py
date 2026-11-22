@@ -425,3 +425,175 @@ def test_browser_in_card_slide_switch_and_lightbox_version_paging():
         box.locator("[data-lb=next]").click()
         expect(box.locator(".lb-note")).to_contain_text("天鹅绒黑 · 50D")
         browser.close()
+
+
+def test_creator_cloud_queue_dispatch_and_cancel_refunds_quota(monkeypatch, tmp_path):
+    """2026-11-22 Batch 3: Creator cloud generate & single-refine enqueue when busy, dispatch FIFO on completion, and refund on cancel."""
+    from test_membership_http import activate, json_request, membership_env
+    from test_server_review_regressions import panel as make_panel
+
+    # Reuse membership_env fixture pattern cleanly.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("creator_queue_panel", ROOT / "server.py")
+    p_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(p_mod)
+    p_mod.DATA_DIR = tmp_path
+    p_mod.JOBS_DIR = tmp_path / "jobs"; p_mod.JOBS_DIR.mkdir()
+    p_mod.JOBS_FILE = tmp_path / "jobs.json"
+    p_mod.FAVORITES_DIR = tmp_path / "favorites"; p_mod.FAVORITES_DIR.mkdir()
+    p_mod.FAVORITES_FILE = tmp_path / "favorites.json"
+    p_mod._jobs = {}; p_mod._favorites = {}
+    p_mod.save_jobs = lambda: None
+    p_mod.TOKEN = ""
+
+    env_gen = membership_env.__wrapped__(p_mod, tmp_path, monkeypatch)
+    env = next(env_gen)
+    try:
+        activate(env, "alice", image_units=10, max_concurrent=1)
+        activate(env, "bob", image_units=10, max_concurrent=1)
+        alice_id = env.users["alice"]["id"]
+        owner_hash = env.panel._session_hash(env.users["alice"]["owner_key"])
+
+        started = []
+        monkeypatch.setattr(env.panel, "run_job", lambda j: started.append(j["id"]))
+
+        env.panel._jobs["parent000001"] = {
+            "id": "parent000001", "workflow": "anima02", "style_id": "cold", "status": "done",
+            "generation_backend": "cloud", "created": time.time() - 30, "width": 768, "height": 1024, "batch": 1,
+            "request_session_hash": owner_hash, "prompt": "silver hair girl",
+            "images": [{"url": "https://rh.example/Base_0.png", "file": "Base_0.png", "file_type": "png", "remote": True}],
+        }
+
+        # 1. First cloud generate starts immediately.
+        st, r1, _ = json_request(env, "POST", "/api/generate", {
+            "workflow": "anima02", "prompt": "girl 1", "generation_backend": "cloud",
+            "style_id": "cold", "batch": 1, "width": 768, "height": 1024, "client_request_id": "q-req-1",
+        }, user="alice")
+        assert st == 200 and r1["status"] == "running", (st, r1)
+        jid1 = r1["job_id"]
+        assert started == [jid1]
+        assert env.store.get_entitlement(alice_id)["image_available"] == 9
+
+        # 2. Second cloud generate while 1st is running (member concurrency=1) queues instead of 429!
+        st, r2, _ = json_request(env, "POST", "/api/generate", {
+            "workflow": "anima02", "prompt": "girl 2", "generation_backend": "cloud",
+            "style_id": "cold", "batch": 2, "width": 768, "height": 1024, "client_request_id": "q-req-2",
+        }, user="alice")
+        assert st == 200 and r2["status"] == "queued" and r2["queue_position"] == 1, (st, r2)
+        jid2 = r2["job_id"]
+        assert started == [jid1]
+        assert env.store.get_entitlement(alice_id)["image_available"] == 7
+
+        # 3. Single-image stocking refine also enters the same creator FIFO queue as #2!
+        st, r3, _ = json_request(env, "POST", "/api/stocking-generate", {
+            "job_id": "parent000001", "image_index": 0, "stocking_preset": "15d_aurora_black",
+            "stocking_thickness": "15d", "stocking_strength": "standard",
+        }, user="alice")
+        assert st == 200 and r3["status"] == "queued" and r3["queue_position"] == 2
+        jid3 = r3["job_id"]
+        assert env.store.get_entitlement(alice_id)["image_available"] == 6
+
+        # 4. /api/jobs?scope=creator exposes queue_position on both top-level queued job and attached stocking_refines.
+        st, jobs_list, _ = json_request(env, "GET", "/api/jobs?scope=creator", user="alice")
+        assert st == 200
+        by_id = {j["id"]: j for j in jobs_list}
+        assert by_id[jid2]["status"] == "queued" and by_id[jid2]["queue_position"] == 1
+        refs = by_id["parent000001"]["stocking_refines"]
+        assert len(refs) == 1 and refs[0]["job_id"] == jid3 and refs[0]["status"] == "queued" and refs[0]["queue_position"] == 2
+
+        # 5. Another user cannot cancel alice's queued job; running job cannot be cancelled via queue cancel.
+        st, _, _ = json_request(env, "POST", "/api/creator-queue", {"action": "cancel", "job_id": jid2}, user="bob")
+        assert st == 404
+        st, _, _ = json_request(env, "POST", "/api/creator-queue", {"action": "cancel", "job_id": jid1}, user="alice")
+        assert st in (404, 409)
+
+        # 6. Cancelling queued refine job #3 immediately refunds its reserved unit and hides it from stocking_refines.
+        st, c3, _ = json_request(env, "POST", "/api/creator-queue", {"action": "cancel", "job_id": jid3}, user="alice")
+        assert st == 200 and c3["ok"] is True
+        assert env.store.get_entitlement(alice_id)["image_available"] == 7
+        st, jobs_after, _ = json_request(env, "GET", "/api/jobs?scope=creator", user="alice")
+        assert "stocking_refines" not in {j["id"]: j for j in jobs_after}["parent000001"]
+
+        # 7. Finishing job #1 and dispatching immediately starts queued job #2!
+        with env.panel._lock_jobs:
+            env.panel._jobs[jid1]["status"] = "done"
+        env.panel._membership.settle(env.panel._jobs[jid1])
+        env.panel.dispatch_video_queue()
+        assert env.panel._jobs[jid2]["status"] == "running"
+        assert started == [jid1, jid2]
+    finally:
+        try:
+            next(env_gen)
+        except StopIteration:
+            pass
+
+
+def test_browser_creator_queue_display_and_cancel_button():
+    """2026-11-22 Batch 3: Creator feed displays queued position & cancel buttons for both batch jobs and attached refines."""
+    import json, mimetypes
+    from urllib.parse import urlparse
+    from playwright.sync_api import sync_playwright, expect
+    from test_result_image_cache import png
+
+    pic = png((64, 96))
+    cancelled = []
+    now = time.time()
+    feed_jobs = [
+        {
+            "id": "queued111111", "status": "queued", "creator_queued": True, "queue_position": 1,
+            "generation_backend": "cloud", "style_id": "cold", "width": 768, "height": 1024, "batch": 1,
+            "created": now, "images": [],
+        },
+        {
+            "id": "parent222222", "status": "done", "generation_backend": "cloud", "style_id": "cold",
+            "width": 768, "height": 1024, "batch": 1, "created": now - 60,
+            "images": [
+                {"url": "/api/result-media/parent222222/0", "preview_url": "/api/rh-preview/parent222222/0?size=view",
+                 "thumb_url": "/api/rh-preview/parent222222/0?size=thumb"},
+            ],
+            "stocking_refines": [
+                {
+                    "job_id": "qref33333333", "image_index": 0, "status": "queued", "creator_queued": True,
+                    "queue_position": 2, "progress_pct": 0, "stocking_preset": "15d_aurora_black",
+                    "stocking_thickness": "15d", "stocking_strength": "standard", "image": None,
+                },
+            ],
+        },
+    ]
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--disable-webgl"])
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        def serve(route):
+            req = route.request
+            path = urlparse(req.url).path
+            if path == "/api/creator-queue" and req.method == "POST":
+                payload = json.loads(req.post_data or "{}")
+                cancelled.append(payload)
+                return route.fulfill(json={"ok": True, "job_id": payload.get("job_id")})
+            if path == "/api/auth/me": return route.fulfill(json={"enabled": False, "authenticated": False})
+            if path == "/api/jobs": return route.fulfill(json=feed_jobs)
+            if path.startswith("/api/rh-preview/"):
+                return route.fulfill(body=pic, content_type="image/png", headers={"Cache-Control": "no-store"})
+            if path.startswith("/api/"): return route.fulfill(json=[])
+            file = ROOT / ("static/app.html" if path == "/" else path.lstrip("/"))
+            if file.resolve().is_relative_to(ROOT / "static") and file.is_file():
+                return route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file)[0] or "application/octet-stream")
+            return route.fulfill(status=404)
+        page.route("**/*", serve)
+        page.goto("http://fixture.test/")
+        host = page.locator(".page-host:not([hidden])")
+        expect(host.locator(".acc-group")).to_have_count(2)
+        # Queued batch job shows position and 取消排队 button.
+        qgroup = host.locator('.acc-group[data-job="queued111111"]')
+        expect(qgroup).to_contain_text("排队 · 第 1 位")
+        qgroup.locator('[data-cancel-queue="queued111111"]').click()
+        # Queued single-refine badge on parent card shows position and inline × cancel button (without opening lightbox).
+        pgroup = host.locator('.acc-group[data-job="parent222222"]')
+        expect(pgroup).to_contain_text("精修排队 · 第 2 位")
+        pgroup.locator('[data-cancel-queue="qref33333333"]').click()
+        expect(page.locator("#jtLightbox")).to_have_count(0)
+        assert cancelled == [
+            {"action": "cancel", "job_id": "queued111111"},
+            {"action": "cancel", "job_id": "qref33333333"},
+        ]
+        browser.close()

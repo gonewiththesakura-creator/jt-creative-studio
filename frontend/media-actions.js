@@ -252,6 +252,10 @@ export async function refineStocking(jobId, index, {preset = 'auto_preserve', th
  return json(await accountFetch('/api/stocking-generate', {method:'POST', headers:{'Content-Type':'application/json'},
   body:JSON.stringify({job_id:jobId, image_index:index, stocking_preset:preset, stocking_thickness:thickness, stocking_strength:strength})}), '提交丝袜精修失败');
 }
+export async function cancelCreatorQueued(jobId) {
+ return json(await accountFetch('/api/creator-queue', {method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({action:'cancel', job_id:jobId})}), '取消排队失败');
+}
 
 const REFINE_PRESETS = [['auto_preserve','自动识别原丝袜'],['5d_mocha_nude','液态肉丝'],['15d_milk_white','奶白'],['15d_aurora_black','极光黑'],['25d_ash_gray','烟灰珠光'],['50d_velvet_black','天鹅绒黑']];
 const REFINE_THICKNESS = [['default','默认'],['5d','5D 超薄'],['15d','15D 轻透'],['25d','25D 半透'],['50d','50D 微透'],['80d','80D 厚绒']];
@@ -291,10 +295,12 @@ export function openStockingRefineModal({jobId, index = 0, onSubmitted} = {}) {
     go.disabled = true; go.textContent = '提交中…';
     const current = refineTarget;
     try {
-     await refineStocking(current.jobId, current.index, current.prefs);
+     const res = await refineStocking(current.jobId, current.index, current.prefs);
      close();
      closeLightbox();
-     toast('已提交单张丝袜精修（约 55 秒），完成后将直接合并到原卡片中');
+     toast(res?.status === 'queued'
+      ? `已加入丝袜精修排队（第 ${res.queue_position || 1} 位），完成后将自动合并到原卡片`
+      : '已提交单张丝袜精修（约 55 秒），完成后将直接合并到原卡片中');
      current.onSubmitted?.();
      dispatchEvent(new CustomEvent('jt:stocking-refined'));
     } catch (error) {
