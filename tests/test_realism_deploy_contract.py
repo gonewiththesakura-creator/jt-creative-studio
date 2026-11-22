@@ -2501,3 +2501,46 @@ def test_stocking_segformer_v82_exception_rejects_a_changed_release_path_set(mon
     module = load_module()
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_stocking_segformer_v82_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SEGFORMER_V82_HEAD)
+
+
+STOCKING_SEGFORMER_V83_HEAD = '61d7aafd19b0e8faa8ba16faa23d1b4d5915e1b9'
+
+
+def test_stocking_segformer_v83_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_STOCKING_SEGFORMER_V83_COMMIT == STOCKING_SEGFORMER_V83_HEAD
+    assert module.REVIEWED_STOCKING_SEGFORMER_V83_RUNTIME_SHA256 == (
+        'e0b4fc351b1de9befb3d89075502147201fcc2d293f3834ef79f709580fde0f5')
+    assert module.REVIEWED_STOCKING_SEGFORMER_V83_FRONTEND_SHA256 == (
+        'e88ae19b5d17bfd318595621cfb0cfb98a43111276bdf7cefcca9d02560e045a')
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STOCKING_SEGFORMER_V83_RELEASE_PATHS_SHA256 == (
+        '5f08f24d26656db2f506350ff493e0d44cf6f718ded77723e30fbcf0582de9b5')
+    assert module.reviewed_stocking_segformer_v83_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SEGFORMER_V83_HEAD)
+    assert not module.reviewed_stocking_segformer_v83_patch('unreviewed-canary', STOCKING_SEGFORMER_V83_HEAD)
+
+
+@pytest.mark.parametrize('current', [STOCKING_SEGFORMER_V82_HEAD, STOCKING_QWEN21_SAM_MASK_HEAD, '61d7aaf', 'HEAD', 'A' * 40, None])
+def test_stocking_segformer_v83_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_stocking_segformer_v83_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_stocking_segformer_v83_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_stocking_segformer_v83_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SEGFORMER_V83_HEAD)
+
+
+def test_stocking_segformer_v83_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_stocking_segformer_v83_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SEGFORMER_V83_HEAD)
