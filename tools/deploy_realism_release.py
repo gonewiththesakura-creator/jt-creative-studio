@@ -3243,6 +3243,52 @@ def reviewed_stocking_segformer_v83_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_STOCKING_INLINE_CARD_COMMIT = "7684b43e3a9981001994eda7a093c84126cd0d18"
+REVIEWED_STOCKING_INLINE_CARD_RUNTIME_SHA256 = "fb678aa399628f2fcd8e4d4bfa23e7468f4d1651b2e830929a31cfaf79268f8b"
+REVIEWED_STOCKING_INLINE_CARD_FRONTEND_SHA256 = "1d8f761190233324c90935847beb969848f7c8bb1b0eeb06542c229d9439d9e8"
+REVIEWED_STOCKING_INLINE_CARD_RELEASE_PATHS_SHA256 = "9e1a14ec46281ac4c6d644d57892e203280359d5d05ccca41ed89db2da1d9ad6"
+
+
+def reviewed_stocking_inline_card_patch(tested_commit, current_head):
+    """Accept only the reviewed 7684b43 UX upgrade (in-card stocking refine switcher & lightbox paging).
+
+    7684b43 collapses single-image stocking refines onto their root parent card in /api/jobs?scope=creator
+    (attaching stocking_refines instead of adding long standalone rows), adds in-card left/right version
+    switching (原图 / 精修1 / 精修2...), and enables prev/next paging + pure/compare toggle in #jtLightbox.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_STOCKING_INLINE_CARD_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_STOCKING_INLINE_CARD_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_STOCKING_INLINE_CARD_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_STOCKING_INLINE_CARD_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_STOCKING_INLINE_CARD_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_STOCKING_INLINE_CARD_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3286,7 +3332,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_stocking_qwen21_batch2_patch(commit, current_head)
                                 or reviewed_stocking_qwen21_sam_mask_patch(commit, current_head)
                                 or reviewed_stocking_segformer_v82_patch(commit, current_head)
-                                or reviewed_stocking_segformer_v83_patch(commit, current_head))
+                                or reviewed_stocking_segformer_v83_patch(commit, current_head)
+                                or reviewed_stocking_inline_card_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3326,6 +3373,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_stocking_qwen21_sam_mask_patch(commit, current_head)
                           or reviewed_stocking_segformer_v82_patch(commit, current_head)
                           or reviewed_stocking_segformer_v83_patch(commit, current_head)
+                          or reviewed_stocking_inline_card_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):

@@ -1560,6 +1560,25 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 }
 
 
+STOCKING_INLINE_CARD_ASSET_RENAMES = {
+    'static/assets/accretion-layout.c02a46ca2339.js': 'static/assets/accretion-layout.7544835387cc.js',
+    'static/assets/index.5d16776b8b1f.css': 'static/assets/index.7baa69a7215b.css',
+    'static/assets/main.323cac6113b2.js': 'static/assets/main.dbd8513bed29.js',
+    'static/assets/media-actions.964e680328ca.js': 'static/assets/media-actions.b14b2dc2c61b.js',
+    'static/assets/realism.9c513ecb66b5.css': 'static/assets/realism.8b5abf0bbf36.css',
+    'static/assets/video.2eb528b59804.css': 'static/assets/video.ea072ee30695.css',
+}
+
+
+def pre_stocking_inline_card_paths(module):
+    """Candidates before 7684b43 shipped in-card stocking refine switching & lightbox version paging."""
+    return tuple(STOCKING_INLINE_CARD_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_stocking_qwen21_batch2_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_stocking_inline_card_paths(module))
+
+
 STOCKING_QWEN21_BATCH2_ASSET_RENAMES = {
     'static/assets/accretion-layout.7544835387cc.js': 'static/assets/accretion-layout.dcbee6c855ad.js',
     'static/assets/app.2237c83e43d6.css': 'static/assets/app.a4cdf0099130.css',
@@ -1573,7 +1592,7 @@ STOCKING_QWEN21_BATCH2_ASSET_RENAMES = {
 
 def pre_stocking_qwen21_batch2_paths(module):
     """Candidates before 409b85c shipped Batch 2 Qwen 2.1 Macro stocking & single-image refine."""
-    return tuple(STOCKING_QWEN21_BATCH2_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(STOCKING_QWEN21_BATCH2_ASSET_RENAMES.get(path, path) for path in pre_stocking_inline_card_paths(module))
 
 
 def use_speed_ux_batch1_paths(monkeypatch, module):
@@ -2376,13 +2395,14 @@ def test_speed_ux_batch1_exception_rejects_a_changed_release_path_set(monkeypatc
 STOCKING_QWEN21_BATCH2_HEAD = '409b85c955458b51a12ca169ba185f5f8d055611'
 
 
-def test_stocking_qwen21_batch2_exception_accepts_the_exact_reviewed_payload():
+def test_stocking_qwen21_batch2_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_STOCKING_QWEN21_BATCH2_COMMIT == STOCKING_QWEN21_BATCH2_HEAD
     assert module.REVIEWED_STOCKING_QWEN21_BATCH2_RUNTIME_SHA256 == (
         'e0b4fc351b1de9befb3d89075502147201fcc2d293f3834ef79f709580fde0f5')
     assert module.REVIEWED_STOCKING_QWEN21_BATCH2_FRONTEND_SHA256 == (
         'e88ae19b5d17bfd318595621cfb0cfb98a43111276bdf7cefcca9d02560e045a')
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     assert set(STOCKING_QWEN21_BATCH2_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_QWEN21_BATCH2_RELEASE_PATHS_SHA256 == (
@@ -2400,6 +2420,7 @@ def test_stocking_qwen21_batch2_exception_rejects_other_commits(current):
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_stocking_qwen21_batch2_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2420,13 +2441,14 @@ def test_stocking_qwen21_batch2_exception_rejects_a_changed_release_path_set(mon
 STOCKING_QWEN21_SAM_MASK_HEAD = '7f59c54ed72852f0d686fe1ff245c015decad8ea'
 
 
-def test_stocking_qwen21_sam_mask_exception_accepts_the_exact_reviewed_payload():
+def test_stocking_qwen21_sam_mask_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_STOCKING_QWEN21_SAM_MASK_COMMIT == STOCKING_QWEN21_SAM_MASK_HEAD
     assert module.REVIEWED_STOCKING_QWEN21_SAM_MASK_RUNTIME_SHA256 == (
         'e0b4fc351b1de9befb3d89075502147201fcc2d293f3834ef79f709580fde0f5')
     assert module.REVIEWED_STOCKING_QWEN21_SAM_MASK_FRONTEND_SHA256 == (
         'e88ae19b5d17bfd318595621cfb0cfb98a43111276bdf7cefcca9d02560e045a')
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_QWEN21_SAM_MASK_RELEASE_PATHS_SHA256 == (
         '5f08f24d26656db2f506350ff493e0d44cf6f718ded77723e30fbcf0582de9b5')
@@ -2443,6 +2465,7 @@ def test_stocking_qwen21_sam_mask_exception_rejects_other_commits(current):
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_stocking_qwen21_sam_mask_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2463,13 +2486,14 @@ def test_stocking_qwen21_sam_mask_exception_rejects_a_changed_release_path_set(m
 STOCKING_SEGFORMER_V82_HEAD = '1c6cb4d763b10bb2ca40082140b06529e6c8e9d9'
 
 
-def test_stocking_segformer_v82_exception_accepts_the_exact_reviewed_payload():
+def test_stocking_segformer_v82_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_STOCKING_SEGFORMER_V82_COMMIT == STOCKING_SEGFORMER_V82_HEAD
     assert module.REVIEWED_STOCKING_SEGFORMER_V82_RUNTIME_SHA256 == (
         'e0b4fc351b1de9befb3d89075502147201fcc2d293f3834ef79f709580fde0f5')
     assert module.REVIEWED_STOCKING_SEGFORMER_V82_FRONTEND_SHA256 == (
         'e88ae19b5d17bfd318595621cfb0cfb98a43111276bdf7cefcca9d02560e045a')
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_SEGFORMER_V82_RELEASE_PATHS_SHA256 == (
         '5f08f24d26656db2f506350ff493e0d44cf6f718ded77723e30fbcf0582de9b5')
@@ -2486,6 +2510,7 @@ def test_stocking_segformer_v82_exception_rejects_other_commits(current):
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_stocking_segformer_v82_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2506,13 +2531,14 @@ def test_stocking_segformer_v82_exception_rejects_a_changed_release_path_set(mon
 STOCKING_SEGFORMER_V83_HEAD = '61d7aafd19b0e8faa8ba16faa23d1b4d5915e1b9'
 
 
-def test_stocking_segformer_v83_exception_accepts_the_exact_reviewed_payload():
+def test_stocking_segformer_v83_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_STOCKING_SEGFORMER_V83_COMMIT == STOCKING_SEGFORMER_V83_HEAD
     assert module.REVIEWED_STOCKING_SEGFORMER_V83_RUNTIME_SHA256 == (
         'e0b4fc351b1de9befb3d89075502147201fcc2d293f3834ef79f709580fde0f5')
     assert module.REVIEWED_STOCKING_SEGFORMER_V83_FRONTEND_SHA256 == (
         'e88ae19b5d17bfd318595621cfb0cfb98a43111276bdf7cefcca9d02560e045a')
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_STOCKING_SEGFORMER_V83_RELEASE_PATHS_SHA256 == (
         '5f08f24d26656db2f506350ff493e0d44cf6f718ded77723e30fbcf0582de9b5')
@@ -2529,6 +2555,7 @@ def test_stocking_segformer_v83_exception_rejects_other_commits(current):
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_stocking_segformer_v83_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_stocking_qwen21_batch2_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2544,3 +2571,47 @@ def test_stocking_segformer_v83_exception_rejects_a_changed_release_path_set(mon
     module = load_module()
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_stocking_segformer_v83_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_SEGFORMER_V83_HEAD)
+
+
+STOCKING_INLINE_CARD_HEAD = '7684b43e3a9981001994eda7a093c84126cd0d18'
+
+
+def test_stocking_inline_card_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_STOCKING_INLINE_CARD_COMMIT == STOCKING_INLINE_CARD_HEAD
+    assert module.REVIEWED_STOCKING_INLINE_CARD_RUNTIME_SHA256 == (
+        'fb678aa399628f2fcd8e4d4bfa23e7468f4d1651b2e830929a31cfaf79268f8b')
+    assert module.REVIEWED_STOCKING_INLINE_CARD_FRONTEND_SHA256 == (
+        '1d8f761190233324c90935847beb969848f7c8bb1b0eeb06542c229d9439d9e8')
+    assert set(STOCKING_INLINE_CARD_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_STOCKING_INLINE_CARD_RELEASE_PATHS_SHA256 == (
+        '9e1a14ec46281ac4c6d644d57892e203280359d5d05ccca41ed89db2da1d9ad6')
+    assert module.reviewed_stocking_inline_card_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_INLINE_CARD_HEAD)
+    assert not module.reviewed_stocking_inline_card_patch('unreviewed-canary', STOCKING_INLINE_CARD_HEAD)
+
+
+@pytest.mark.parametrize('current', [STOCKING_SEGFORMER_V83_HEAD, STOCKING_SEGFORMER_V82_HEAD, '7684b43', 'HEAD', 'A' * 40, None])
+def test_stocking_inline_card_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_stocking_inline_card_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_stocking_inline_card_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_stocking_inline_card_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_INLINE_CARD_HEAD)
+
+
+def test_stocking_inline_card_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_stocking_inline_card_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_INLINE_CARD_HEAD)
