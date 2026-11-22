@@ -1562,7 +1562,7 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 
 CREATOR_QUEUE_BATCH3_ASSET_RENAMES = {
     'static/assets/accretion-layout.ff27e61842f6.js': 'static/assets/accretion-layout.c02a46ca2339.js',
-    'static/assets/index.da77208f1f79.css': 'static/assets/index.5d16776b8b1f.css',
+    'static/assets/index.e313983b989d.css': 'static/assets/index.5d16776b8b1f.css',
     'static/assets/index.8def222c9675.js': 'static/assets/index.4ca01a336bfa.js',
     'static/assets/main.b785778e0d3e.js': 'static/assets/main.323cac6113b2.js',
     'static/assets/media-actions.9a2e9d606920.js': 'static/assets/media-actions.964e680328ca.js',
@@ -2639,25 +2639,25 @@ def test_stocking_inline_card_exception_rejects_a_changed_release_path_set(monke
     assert not module.reviewed_stocking_inline_card_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, STOCKING_INLINE_CARD_HEAD)
 
 
-CREATOR_QUEUE_BATCH3_HEAD = 'd4354e80f838ac8c9cb61b9de262d55c037e1c5b'
+CREATOR_QUEUE_BATCH3_HEAD = '73220fb8a95d26f447a00bdf1614605573040619'
 
 
 def test_creator_queue_batch3_exception_accepts_the_exact_reviewed_payload():
     module = load_module()
     assert module.REVIEWED_CREATOR_QUEUE_BATCH3_COMMIT == CREATOR_QUEUE_BATCH3_HEAD
     assert module.REVIEWED_CREATOR_QUEUE_BATCH3_RUNTIME_SHA256 == (
-        '2d6091edc150eeac343bed4cad0bf6cba03d8b6be0773d539a8bb802a3e73e1f')
+        '3dfa746bef14aeee298ad14e4eafad0f149d90e080d6295fdd0d09f196783b6d')
     assert module.REVIEWED_CREATOR_QUEUE_BATCH3_FRONTEND_SHA256 == (
-        'a6bcc2cd5e97b18d18ce592641d82414bf63c1ceb87d916b0e0422562b8f8ec0')
+        'be67c528655ad36846618c2e96ba893c7335d791c2bf75d9a33f16ed72782b45')
     assert set(CREATOR_QUEUE_BATCH3_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_CREATOR_QUEUE_BATCH3_RELEASE_PATHS_SHA256 == (
-        '412363d78582025d8847b99efed870258ded5f8d6f2950d406761c901a2a59c7')
+        '20327dfd5c7a1200d1f5860ae359b6b8d9189f6e4475de76483b5635845a732e')
     assert module.reviewed_creator_queue_batch3_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_QUEUE_BATCH3_HEAD)
     assert not module.reviewed_creator_queue_batch3_patch('unreviewed-canary', CREATOR_QUEUE_BATCH3_HEAD)
 
 
-@pytest.mark.parametrize('current', [STOCKING_INLINE_CARD_HEAD, STOCKING_SEGFORMER_V83_HEAD, 'd4354e8', 'HEAD', 'A' * 40, None])
+@pytest.mark.parametrize('current', [STOCKING_INLINE_CARD_HEAD, STOCKING_SEGFORMER_V83_HEAD, '73220fb', 'HEAD', 'A' * 40, None])
 def test_creator_queue_batch3_exception_rejects_other_commits(current):
     module = load_module()
     assert not module.reviewed_creator_queue_batch3_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
