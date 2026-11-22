@@ -1,5 +1,5 @@
 import "/static/assets/retired-upload-storage.04c0ee0da954.js";
-import "/static/assets/accretion-layout.7544835387cc.js";
+import "/static/assets/accretion-layout.c02a46ca2339.js";
 import {createRouter} from "/static/assets/router.41e204aedabd.js";
 import {initializeAccount} from "/static/assets/account.d2d9c7a3c9e9.js";
 import {initializeLoginScene,revealWorkbenchFromLogin} from "/static/assets/login-scene.659131d536e8.js";

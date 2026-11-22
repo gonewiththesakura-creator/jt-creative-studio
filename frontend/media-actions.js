@@ -96,7 +96,7 @@ const LB_ICON = {
  x:'<path d="M6 6l12 12M18 6 6 18"/>',
 };
 const lbIcon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${LB_ICON[name]}</svg>`;
-let lightbox = null, lbItems = [], lbAt = 0, lbFocus = null, lbCmp = 50, lbDrag = null;
+let lightbox = null, lbItems = [], lbAt = 0, lbFocus = null, lbCmp = 50, lbDrag = null, lbSplit = true;
 function lbSetCmp(wrap, at) {
  lbCmp = Math.round(Math.max(0, Math.min(100, at)));
  wrap.style.setProperty('--cmp', lbCmp + '%');
@@ -114,7 +114,7 @@ function lbShow() {
  const isCmp = item.kind !== 'video' && !!item.beforeSrc;
  const afterUrl = item.showingOriginal && item.full ? item.full : (item.src || item.full);
  const beforeUrl = item.showingOriginal && item.beforeFull ? item.beforeFull : item.beforeSrc;
- if (isCmp) {
+ if (isCmp && lbSplit) {
   const wrap = document.createElement('div');
   wrap.className = 'lb-cmp';
   wrap.style.setProperty('--cmp', lbCmp + '%');
@@ -126,7 +126,7 @@ function lbShow() {
   line.className = 'lb-cmp-line'; line.tabIndex = 0; line.setAttribute('role', 'slider');
   line.setAttribute('aria-label', '左右拖动，对比原图和精修'); line.setAttribute('aria-valuemin', '0'); line.setAttribute('aria-valuemax', '100'); line.setAttribute('aria-valuenow', String(lbCmp));
   const tl = document.createElement('span'); tl.className = 'lb-cmp-tag lb-cmp-tl'; tl.textContent = '原图';
-  const tr = document.createElement('span'); tr.className = 'lb-cmp-tag lb-cmp-tr'; tr.textContent = '精修';
+  const tr = document.createElement('span'); tr.className = 'lb-cmp-tag lb-cmp-tr'; tr.textContent = item.afterTag || '精修';
   wrap.append(afterImg, beforeImg, line, tl, tr);
   stage.replaceChildren(wrap);
  } else {
@@ -136,11 +136,12 @@ function lbShow() {
   stage.replaceChildren(media);
  }
  lightbox.querySelector('.lb-note').textContent = [item.label, lbItems.length > 1 ? (lbAt + 1) + ' / ' + lbItems.length : ''].filter(Boolean).join(' · ');
- const download = lightbox.querySelector('[data-lb=download]'), dlBefore = lightbox.querySelector('[data-lb=download-before]'), fav = lightbox.querySelector('[data-lb=fav]'), orig = lightbox.querySelector('[data-lb=original]'), refine = lightbox.querySelector('[data-lb=refine]');
+ const download = lightbox.querySelector('[data-lb=download]'), dlBefore = lightbox.querySelector('[data-lb=download-before]'), fav = lightbox.querySelector('[data-lb=fav]'), orig = lightbox.querySelector('[data-lb=original]'), refine = lightbox.querySelector('[data-lb=refine]'), cmpBtn = lightbox.querySelector('[data-lb=cmp]');
  download.href = item.full || item.src;
  download.querySelector('span').textContent = isCmp ? '下载精修图' : '下载原文件';
  dlBefore.hidden = !isCmp;
  if (isCmp) dlBefore.href = item.beforeFull || item.beforeSrc;
+ if (cmpBtn) { cmpBtn.hidden = !isCmp; cmpBtn.querySelector('span').textContent = lbSplit ? '纯精修图' : '拖动对比'; }
  const canOrig = lbHasOriginal(item);
  orig.hidden = !canOrig;
  orig.disabled = !!item.showingOriginal;
@@ -168,6 +169,7 @@ export function openLightbox({items = [], index = 0} = {}) {
   lightbox.innerHTML = `<p class="lb-note"></p><div class="lb-stage"></div>`
    + `<button type="button" class="lb-nav lb-prev" data-lb="prev" aria-label="上一个">‹</button><button type="button" class="lb-nav lb-next" data-lb="next" aria-label="下一个">›</button>`
    + `<div class="lb-bar"><button type="button" class="lb-btn" data-lb="fav">${lbIcon('heart')}<span>收藏</span></button>`
+   + `<button type="button" class="lb-btn" data-lb="cmp" hidden>${lbIcon('image')}<span>纯精修图</span></button>`
    + `<button type="button" class="lb-btn" data-lb="refine" hidden>${lbIcon('spark')}<span>丝袜精修</span></button>`
    + `<button type="button" class="lb-btn" data-lb="original" hidden>${lbIcon('image')}<span>查看原图</span></button>`
    + `<a class="lb-btn" data-lb="download-before" target="_blank" rel="noopener noreferrer" download hidden>${lbIcon('download')}<span>下载原图</span></a>`
@@ -192,9 +194,12 @@ export function openLightbox({items = [], index = 0} = {}) {
    if (action === 'close') closeLightbox();
    else if (action === 'full') fullscreen();
    else if (action === 'prev' || action === 'next') { lbAt = (lbAt + (action === 'next' ? 1 : lbItems.length - 1)) % lbItems.length; lbShow(); }
+   else if (action === 'cmp') { lbSplit = !lbSplit; lbShow(); }
    else if (action === 'refine') {
     const item = lbItems[lbAt];
-    if (item?.jobId) openStockingRefineModal({jobId: item.jobId, index: item.index || 0});
+    const rJob = item?.refineJobId || item?.jobId;
+    const rIdx = item?.refineJobId ? (item.refineIndex || 0) : (item?.index || 0);
+    if (rJob) openStockingRefineModal({jobId: rJob, index: rIdx});
    }
    else if (action === 'original') {
     const item = lbItems[lbAt], btn = lightbox.querySelector('[data-lb=original]');
@@ -233,6 +238,7 @@ export function openLightbox({items = [], index = 0} = {}) {
   addEventListener('jt:route', closeLightbox);
  }
  lbCmp = 50;
+ lbSplit = true;
  lbAt = Math.max(0, Math.min(lbItems.length - 1, Number(index) || 0));
  lbFocus = document.activeElement?.shadowRoot?.activeElement || document.activeElement;
  lbShow();
@@ -288,7 +294,7 @@ export function openStockingRefineModal({jobId, index = 0, onSubmitted} = {}) {
      await refineStocking(current.jobId, current.index, current.prefs);
      close();
      closeLightbox();
-     toast('已提交单张丝袜精修（约 55 秒），完成后会出现在结果流顶部');
+     toast('已提交单张丝袜精修（约 55 秒），完成后将直接合并到原卡片中');
      current.onSubmitted?.();
      dispatchEvent(new CustomEvent('jt:stocking-refined'));
     } catch (error) {

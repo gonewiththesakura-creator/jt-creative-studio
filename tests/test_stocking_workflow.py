@@ -251,3 +251,177 @@ def test_browser_single_image_refine_modal_submits_material_thickness_strength()
             "stocking_strength": "deep",
         }]
         browser.close()
+
+
+def test_single_refine_attaches_to_parent_in_creator_scope_and_resolves_chained_root():
+    """2026-11-22: child single-refine jobs collapse onto parent card in /api/jobs?scope=creator without lengthening the list."""
+    import importlib.util, tempfile
+    from test_server_review_regressions import SESSION_ID, running_server, session_cookie, json_request as raw_json_request
+
+    spec = importlib.util.spec_from_file_location("stocking_inline_card_panel", ROOT / "server.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    tmp = Path(tempfile.mkdtemp())
+    m.DATA_DIR = tmp
+    m.JOBS_DIR = tmp / "jobs"; m.JOBS_DIR.mkdir()
+    m.JOBS_FILE = tmp / "jobs.json"
+    m.FAVORITES_DIR = tmp / "favorites"; m.FAVORITES_DIR.mkdir()
+    m.FAVORITES_FILE = tmp / "favorites.json"
+    m._jobs = {}; m._favorites = {}
+    m.save_jobs = lambda: None
+    m._membership.enabled = False
+    m.TOKEN = ""
+
+    owner_hash = m._session_hash(SESSION_ID)
+    now = time.time()
+    m._jobs["parent111111"] = {
+        "id": "parent111111", "workflow": "anima02", "style_id": "cold", "status": "done",
+        "generation_backend": "cloud", "created": now - 100, "width": 768, "height": 1360, "batch": 2,
+        "request_session_hash": owner_hash, "prompt": "silver hair girl",
+        "images": [
+            {"url": "https://rh.example/Base_0.png", "file": "Base_0.png", "file_type": "png", "remote": True},
+            {"url": "https://rh.example/Base_1.png", "file": "Base_1.png", "file_type": "png", "remote": True},
+        ],
+    }
+    m._jobs["child1111111"] = {
+        "id": "child1111111", "workflow": "anima02", "style_id": "cold", "status": "done",
+        "generation_backend": "cloud", "created": now - 60, "width": 768, "height": 1360, "batch": 1,
+        "request_session_hash": owner_hash, "prompt": "silver hair girl",
+        "stocking_preset": "15d_aurora_black", "stocking_thickness": "15d", "stocking_strength": "standard",
+        "stocking_refine_source": {"job_id": "parent111111", "image_index": 1, "image": {"url": "https://rh.example/Base_1.png", "remote": True}},
+        "images": [
+            {"url": "https://rh.example/Ref_1.png", "file": "Ref_1.png", "file_type": "png", "remote": True,
+             "stage_id": "stocking_refined", "stage_label": "精修", "compare_with": 1},
+            {"url": "https://rh.example/Base_1.png", "file": "Base_1.png", "file_type": "png", "remote": True,
+             "stage_id": "stocking_original", "stage_label": "原图", "compare_with": 0},
+        ],
+    }
+    # Chained refine targeting child1111111 still collapses onto root parent111111 image 1.
+    m._jobs["child2222222"] = {
+        "id": "child2222222", "workflow": "anima02", "style_id": "cold", "status": "running",
+        "progress_pct": 45, "generation_backend": "cloud", "created": now - 10, "width": 768, "height": 1360, "batch": 1,
+        "request_session_hash": owner_hash, "prompt": "silver hair girl",
+        "stocking_preset": "50d_velvet_black", "stocking_thickness": "50d", "stocking_strength": "deep",
+        "stocking_refine_source": {"job_id": "child1111111", "image_index": 0, "image": {"url": "https://rh.example/Base_1.png", "remote": True}},
+        "images": [],
+    }
+    # Orphan refine whose parent no longer exists stays visible as its own row.
+    m._jobs["orphan333333"] = {
+        "id": "orphan333333", "workflow": "anima02", "style_id": "cold", "status": "done",
+        "generation_backend": "cloud", "created": now - 5, "width": 768, "height": 1360, "batch": 1,
+        "request_session_hash": owner_hash, "prompt": "old parent",
+        "stocking_refine_source": {"job_id": "expired99999", "image_index": 0, "image": {"url": "https://rh.example/Old.png", "remote": True}},
+        "images": [{"url": "https://rh.example/Orphan.png", "file": "Orphan.png", "file_type": "png", "remote": True}],
+    }
+    started = []
+    m.run_job = lambda j: started.append(j)
+    with running_server(m) as httpd:
+        cookie = session_cookie(m)
+        st, jobs_list, _ = raw_json_request(httpd, "GET", "/api/jobs?scope=creator", cookie=cookie)
+        assert st == 200
+        assert [j["id"] for j in jobs_list] == ["orphan333333", "parent111111"]
+        parent = jobs_list[1]
+        refs = parent.get("stocking_refines") or []
+        assert [(r["job_id"], r["image_index"], r["status"]) for r in refs] == [
+            ("child1111111", 1, "done"),
+            ("child2222222", 1, "running"),
+        ]
+        # Public image comes from public_job_images (and proxies to /api/result-media/ when membership is enabled).
+        assert refs[0]["image"]["file"] == "Ref_1.png"
+        m._membership.enabled = True
+        proxied = m.public_job_images(m._jobs["child1111111"])
+        assert proxied[0]["url"] == "/api/result-media/child1111111/0"
+        assert proxied[0]["thumb_url"] == "/api/rh-preview/child1111111/0?size=thumb"
+        m._membership.enabled = False
+        # Re-refining child1111111 resolves stocking_refine_source directly back to parent111111 index 1.
+        m._jobs["child2222222"]["status"] = "done"
+        st, body, _ = raw_json_request(httpd, "POST", "/api/stocking-generate",
+                                       {"job_id": "child1111111", "image_index": 0, "stocking_preset": "15d_milk_white"},
+                                       cookie=cookie)
+        assert st == 200 and body.get("job_id")
+        assert started[0]["stocking_refine_source"]["job_id"] == "parent111111"
+        assert started[0]["stocking_refine_source"]["image_index"] == 1
+
+
+def test_browser_in_card_slide_switch_and_lightbox_version_paging():
+    """2026-11-22: attached stocking refines switch in-place on original card and page through 原图/精修 in #jtLightbox."""
+    import mimetypes
+    from urllib.parse import urlparse
+    from playwright.sync_api import sync_playwright, expect
+    from test_result_image_cache import png
+
+    pic = png((64, 96))
+    parent_job = {
+        "id": "par123456789", "status": "done", "generation_backend": "cloud", "style_id": "cold",
+        "width": 768, "height": 1360, "batch": 1, "seed": 99, "created": time.time(),
+        "images": [
+            {"url": "/api/result-media/par123456789/0", "preview_url": "/api/rh-preview/par123456789/0?size=view",
+             "thumb_url": "/api/rh-preview/par123456789/0?size=thumb"},
+        ],
+        "stocking_refines": [
+            {
+                "job_id": "ref111111111", "image_index": 0, "status": "done", "progress_pct": 100,
+                "stocking_preset": "15d_aurora_black", "stocking_thickness": "15d", "stocking_strength": "standard",
+                "image": {"url": "/api/result-media/ref111111111/0", "preview_url": "/api/rh-preview/ref111111111/0?size=view",
+                          "thumb_url": "/api/rh-preview/ref111111111/0?size=thumb"},
+            },
+            {
+                "job_id": "ref222222222", "image_index": 0, "status": "done", "progress_pct": 100,
+                "stocking_preset": "50d_velvet_black", "stocking_thickness": "50d", "stocking_strength": "deep",
+                "image": {"url": "/api/result-media/ref222222222/0", "preview_url": "/api/rh-preview/ref222222222/0?size=view",
+                          "thumb_url": "/api/rh-preview/ref222222222/0?size=thumb"},
+            },
+        ],
+    }
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=["--disable-webgl"])
+        page = browser.new_page(viewport={"width": 1280, "height": 800})
+        def serve(route):
+            path = urlparse(route.request.url).path
+            if path == "/api/auth/me": return route.fulfill(json={"enabled": False, "authenticated": False})
+            if path == "/api/jobs": return route.fulfill(json=[parent_job])
+            if path.startswith(("/api/rh-preview/", "/api/result-media/")):
+                return route.fulfill(body=pic, content_type="image/png", headers={"Cache-Control": "no-store"})
+            if path.startswith("/api/"): return route.fulfill(json=[])
+            file = ROOT / ("static/app.html" if path == "/" else path.lstrip("/"))
+            if file.resolve().is_relative_to(ROOT / "static") and file.is_file():
+                return route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file)[0] or "application/octet-stream")
+            return route.fulfill(status=404)
+        page.route("**/*", serve)
+        page.goto("http://fixture.test/")
+        host = page.locator(".page-host:not([hidden])")
+        # Only 1 group & 1 card in the feed (NOT 3 rows!).
+        expect(host.locator(".acc-group")).to_have_count(1)
+        expect(host.locator(".acc-shot")).to_have_count(1)
+        shot = host.locator(".acc-shot").first
+        # Defaults to newest refined slide (3/3: 天鹅绒黑 · 50D).
+        expect(shot.locator(".acc-cmp-tr")).to_contain_text("天鹅绒黑 · 50D · 3/3")
+        assert shot.locator("img").get_attribute("src") == "/api/rh-preview/ref222222222/0?size=thumb"
+        # Clicking left arrow inside card switches to 2/3 then 1/3 (原图) without opening lightbox.
+        shot.hover()
+        shot.locator('[data-slide="-1"]').click()
+        expect(page.locator("#jtLightbox")).to_be_hidden()
+        expect(shot.locator(".acc-cmp-tr")).to_contain_text("极光黑 · 15D · 2/3")
+        assert shot.locator("img").get_attribute("src") == "/api/rh-preview/ref111111111/0?size=thumb"
+        shot.locator('[data-slide="-1"]').click()
+        expect(shot.locator(".acc-cmp-tr")).to_contain_text("原图 · 1/3")
+        assert shot.locator("img").get_attribute("src") == "/api/rh-preview/par123456789/0?size=thumb"
+        # Clicking card opens #jtLightbox on 原图 (1 / 3); clicking next flips into compare slides (2 / 3 -> 3 / 3).
+        shot.click()
+        box = page.locator("#jtLightbox")
+        expect(box).to_be_visible()
+        expect(box.locator(".lb-note")).to_contain_text("原图 · 1 / 3")
+        expect(box.locator(".lb-cmp")).to_have_count(0)
+        box.locator("[data-lb=next]").click()
+        expect(box.locator(".lb-note")).to_contain_text("极光黑 · 15D")
+        expect(box.locator(".lb-cmp")).to_be_visible()
+        # Toggle pure refined view <-> split compare.
+        box.locator("[data-lb=cmp]").click()
+        expect(box.locator(".lb-cmp")).to_have_count(0)
+        expect(box.locator("[data-lb=cmp]")).to_contain_text("拖动对比")
+        box.locator("[data-lb=cmp]").click()
+        expect(box.locator(".lb-cmp")).to_be_visible()
+        # Flip next to 3 / 3.
+        box.locator("[data-lb=next]").click()
+        expect(box.locator(".lb-note")).to_contain_text("天鹅绒黑 · 50D")
+        browser.close()

@@ -570,7 +570,11 @@ function feed(root, body, {reuse, engineButton}) {
  let jobs = [], source = remember('jt-feed-src') || 'all', timer = 0, loading = false, again = false;
  // Pictures the server confirmed gone (expired files), pictures that still fail after retries
  // (busy server or network; never clearable), and the shown records that can be cleared.
- const broken = new Set(), flaky = new Set(), reloaded = new Map();
+ const broken = new Set(), flaky = new Set(), reloaded = new Map(), cardSlide = new Map(), renderedCards = new Map();
+ const REF_PRESET = {auto_preserve:'原色精修','5d_mocha_nude':'肉丝','15d_milk_white':'奶白','15d_aurora_black':'极光黑','25d_ash_gray':'烟灰','50d_velvet_black':'天鹅绒黑'};
+ const REF_THICK = {'5d':'5D','15d':'15D','25d':'25D','50d':'50D','80d':'80D'};
+ const refineTag = (preset, thickness) => [REF_PRESET[preset] || '精修', REF_THICK[thickness] || ''].filter(Boolean).join(' · ');
+ const hasRunningRefines = job => (job.stocking_refines || []).some(r => !FINISHED.has(String(r.status || '')));
  let stale = [];
  // Prompts the person sent from this page, matched to the job that appears next on that channel.
  const promptKey = 'jt-feed-prompts';
@@ -601,34 +605,79 @@ function feed(root, body, {reuse, engineButton}) {
  function schedule() {
   clearTimeout(timer);
   const state = busy();
-  if (Object.values(state).some(Boolean) || jobs.some(job => !FINISHED.has(String(job.status)))) timer = setTimeout(load, 3000);
+  if (Object.values(state).some(Boolean) || jobs.some(job => !FINISHED.has(String(job.status)) || hasRunningRefines(job))) timer = setTimeout(load, 3000);
  }
- function shot(job, image, index) {
+ function shotCard(job, origImg, origIdx, inlineRefinedImg = null, inlineRefinedIdx = -1) {
   const ratio = job.width && job.height ? `aspect-ratio:${job.width}/${job.height}` : '';
-  const thumb = image.thumb_url || image.preview_url || image.url;
-  const view = image.preview_url || image.url;
-  const full = image.url || view;
-  if (broken.has(thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片已失效</span><small>原文件已过期或被清理</small></div></figure>`;
-  if (flaky.has(thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>尚未确认原文件失效，可稍后重新加载</small><button type="button" class="acc-ghost" data-reload="${esc(thumb)}">${icon('refresh')}重新加载</button></div></figure>`;
-  return `<figure class="acc-shot" data-open="${esc(view)}" data-full="${esc(full)}" data-job="${esc(job.id || '')}" data-index="${index}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(image.stage_label || '结果 ' + (index + 1))}" src="${esc(thumb)}">`
-   + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(full)}" download title="下载原文件" aria-label="下载原文件">${icon('download')}</a>`
-   + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(job.id)}" data-index="${index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`
-     + `<button type="button" class="acc-shot-btn icon" data-refine="${esc(job.id)}" data-index="${index}" title="单独精修丝袜" aria-label="单独精修丝袜">${icon('spark')}</button>`
-     + `<button type="button" class="acc-shot-btn icon" data-send="/realism" data-full="${esc(full)}" data-src="${esc(view)}" title="送去图片编辑" aria-label="送去图片编辑">${icon('edit')}</button>`
-     + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(full)}" data-src="${esc(view)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
-   + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(view)}" data-full="${esc(full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
- }
- // 2026-11-21: small feed cards stay fast (single refined thumbnail); clicking opens the full-size
- // shell lightbox with interactive Before/After drag compare.
- function compareShot(job, after, index, before, other) {
-  const at = after.thumb_url || after.preview_url || after.url;
-  const bt = before.thumb_url || before.preview_url || before.url;
-  if ([at, bt].some(src => broken.has(src) || flaky.has(src))) return shot(job, after, index) + shot(job, before, other);
-  const bv = before.preview_url || before.url, bf = before.url || bv;
-  return shot(job, after, index)
-   .replace('<figure class="acc-shot"', `<figure class="acc-shot" data-before="${esc(bv)}" data-before-full="${esc(bf)}"`)
-   .replace('title="下载原文件" aria-label="下载原文件"', 'title="下载精修图" aria-label="下载精修图"')
-   .replace('<div class="acc-shot-bar">', `<span class="acc-tag acc-cmp-tr">精修 · 对比</span><div class="acc-shot-bar">`);
+  const origThumb = origImg.thumb_url || origImg.preview_url || origImg.url;
+  const origView = origImg.preview_url || origImg.url;
+  const origFull = origImg.url || origView;
+  const slides = [{
+   kind: 'image', thumb: origThumb, src: origView, full: origFull, beforeSrc: '', beforeFull: '',
+   jobId: job.id || '', index: origIdx, refineJobId: job.id || '', refineIndex: origIdx,
+   canRefine: !!job.id, isRefined: false, tag: '原图', label: '原图',
+  }];
+  if (inlineRefinedImg) {
+   const rt = inlineRefinedImg.thumb_url || inlineRefinedImg.preview_url || inlineRefinedImg.url;
+   const rv = inlineRefinedImg.preview_url || inlineRefinedImg.url;
+   const rf = inlineRefinedImg.url || rv;
+   if (!broken.has(rt) && !flaky.has(rt)) {
+    const tag = refineTag(job.stocking_preset, job.stocking_thickness);
+    slides.push({
+     kind: 'image', thumb: rt, src: rv, full: rf, beforeSrc: origView, beforeFull: origFull,
+     jobId: job.id || '', index: inlineRefinedIdx, refineJobId: job.id || '', refineIndex: origIdx,
+     canRefine: !!job.id, isRefined: true, afterTag: tag, tag, label: tag + ' · 左右拖动对比',
+    });
+   }
+  }
+  const matchingRefines = (job.stocking_refines || []).filter(r => r && (r.image_index === origIdx || (inlineRefinedIdx >= 0 && r.image_index === inlineRefinedIdx)));
+  let activeRefine = null, failedRefine = null;
+  for (const r of matchingRefines) {
+   const st = String(r.status || '');
+   if (!FINISHED.has(st)) { activeRefine = r; continue; }
+   if (st === 'error' || st === 'failed') { failedRefine = r; continue; }
+   const im = r.image;
+   if (!im || !(im.url || im.preview_url)) continue;
+   const rt = im.thumb_url || im.preview_url || im.url;
+   const rv = im.preview_url || im.url;
+   const rf = im.url || rv;
+   if (broken.has(rt) || flaky.has(rt)) continue;
+   const tag = refineTag(r.stocking_preset, r.stocking_thickness);
+   slides.push({
+    kind: 'image', thumb: rt, src: rv, full: rf, beforeSrc: origView, beforeFull: origFull,
+    jobId: r.job_id || job.id || '', index: 0, refineJobId: job.id || '', refineIndex: origIdx,
+    canRefine: !!job.id, isRefined: true, afterTag: tag, tag, label: tag + ' · 左右拖动对比',
+   });
+  }
+  const cardKey = `${job.id || 'p'}:${origIdx}`;
+  const prev = cardSlide.get(cardKey);
+  let active = 0;
+  if (slides.length > 1) {
+   active = (!prev || slides.length > prev.count) ? slides.length - 1 : Math.max(0, Math.min(slides.length - 1, prev.index));
+  }
+  cardSlide.set(cardKey, {index: active, count: slides.length});
+  renderedCards.set(cardKey, {slides, active});
+  const cur = slides[active];
+  if (broken.has(cur.thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片已失效</span><small>原文件已过期或被清理</small></div></figure>`;
+  if (flaky.has(cur.thumb)) return `<figure class="acc-shot expired" style="${ratio}"><div class="acc-prog">${icon('image')}<span>图片暂时加载不出来</span><small>尚未确认原文件失效，可稍后重新加载</small><button type="button" class="acc-ghost" data-reload="${esc(cur.thumb)}">${icon('refresh')}重新加载</button></div></figure>`;
+  const multi = slides.length > 1;
+  const statusPill = activeRefine
+   ? `<span class="acc-tag acc-refine-busy acc-shot-tl">${icon('spark')}精修中${activeRefine.progress_pct > 0 ? ' ' + Math.round(activeRefine.progress_pct) + '%' : ''}</span>`
+   : (failedRefine ? `<span class="acc-tag acc-tag-bad acc-shot-tl" title="${esc(failedRefine.error || '丝袜精修失败')}">${icon('alert')}精修失败</span>` : '');
+  const versionPill = multi ? `<span class="acc-tag acc-cmp-tr">${esc(cur.tag)} · ${active + 1}/${slides.length}</span>` : '';
+  const navBtns = multi
+   ? `<button type="button" class="acc-slide-nav acc-slide-prev" data-slide="-1" data-card-key="${esc(cardKey)}" title="切换上一个版本（原图 / 精修）" aria-label="切换上一个版本">‹</button>`
+    + `<button type="button" class="acc-slide-nav acc-slide-next" data-slide="1" data-card-key="${esc(cardKey)}" title="切换下一个版本（原图 / 精修）" aria-label="切换下一个版本">›</button>`
+   : '';
+  const dlLabel = cur.isRefined ? '下载精修图' : '下载原文件';
+  return `<figure class="acc-shot" data-card-key="${esc(cardKey)}" data-open="${esc(cur.src)}" data-full="${esc(cur.full)}"${cur.beforeSrc ? ` data-before="${esc(cur.beforeSrc)}" data-before-full="${esc(cur.beforeFull)}"` : ''} data-job="${esc(cur.jobId)}" data-index="${cur.index}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(cur.label || '结果 ' + (origIdx + 1))}" src="${esc(cur.thumb)}">`
+   + statusPill + versionPill + navBtns
+   + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(cur.full)}" download title="${dlLabel}" aria-label="${dlLabel}">${icon('download')}</a>`
+   + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(cur.jobId)}" data-index="${cur.index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`
+     + `<button type="button" class="acc-shot-btn icon" data-refine="${esc(job.id)}" data-index="${origIdx}" title="单独精修丝袜" aria-label="单独精修丝袜">${icon('spark')}</button>`
+     + `<button type="button" class="acc-shot-btn icon" data-send="/realism" data-full="${esc(cur.full)}" data-src="${esc(cur.src)}" title="送去图片编辑" aria-label="送去图片编辑">${icon('edit')}</button>`
+     + `<button type="button" class="acc-shot-btn icon" data-send="/video" data-full="${esc(cur.full)}" data-src="${esc(cur.src)}" title="生成视频" aria-label="生成视频">${icon('video')}</button>` : '')
+   + `<span class="acc-grow"></span><button type="button" class="acc-shot-btn icon" data-open="${esc(cur.src)}" data-full="${esc(cur.full)}" title="放大查看" aria-label="放大查看">${icon('expand')}</button></div></figure>`;
  }
  function pendingShot(ratio, pct, note) {
   return `<div class="acc-shot pending" style="${ratio}"><div class="acc-prog"><b>${pct > 0 ? Math.round(pct) + '%' : '排队中'}</b><div class="acc-bar"><i style="width:${Math.max(0, Math.min(100, pct || 0))}%"></i></div>${note ? `<small>${esc(note)}</small>` : ''}</div></div>`;
@@ -655,6 +704,7 @@ function feed(root, body, {reuse, engineButton}) {
   const sorted = [...jobs].sort((a, b) => createdMs(b) - createdMs(a));
   const parts = [];
   stale = [];
+  renderedCards.clear();
   // A channel that is busy before its job shows up in history gets a placeholder batch.
   for (const engine of ['cloud', 'local', 'api']) {
    if (!state[engine] || sorted.some(job => backendOf(job) === engine && !FINISHED.has(String(job.status)))) continue;
@@ -683,9 +733,15 @@ function feed(root, body, {reuse, engineButton}) {
     items = images.map((image, i) => {
      if (shown.has(i)) return '';
      const j = image.compare_with;
-     if (image.stage_id !== 'stocking_refined' || !Number.isInteger(j) || images[j]?.compare_with !== i) return shot(job, image, i);
-     shown.add(j);
-     return compareShot(job, image, i, images[j], j);
+     if (image.stage_id === 'stocking_refined' && Number.isInteger(j) && images[j]?.compare_with === i) {
+      shown.add(j);
+      return shotCard(job, images[j], j, image, i);
+     }
+     if (image.stage_id === 'stocking_original' && Number.isInteger(j) && images[j]?.compare_with === i && images[j]?.stage_id === 'stocking_refined') {
+      shown.add(j);
+      return shotCard(job, image, i, images[j], j);
+     }
+     return shotCard(job, image, i);
     }).join('');
    }
    if (clearable && job.id) stale.push(String(job.id));
@@ -693,7 +749,7 @@ function feed(root, body, {reuse, engineButton}) {
   }
   if (stale.length) parts.unshift(`<div class="acc-feed-tools">${icon('alert')}<span>有 ${stale.length} 条出错或图片已失效的记录</span><span class="acc-grow"></span><button type="button" class="acc-ghost acc-ghost-bad" data-dismiss-all>${icon('x')}全部清除</button></div>`);
   html(groupsBox, parts.join('') || `<div class="acc-emptybox">${icon('image')}<h3>${source === 'all' ? '还没有作品' : '这个通道还没有作品'}</h3><p>${source === 'all' ? '在下方输入台选好画风和人物后生成，结果会出现在这里。' : `在下方输入台选择「${ENGINE_NAME[source]}」通道后生成，结果会出现在这里。`}</p></div>`);
-  const running = sorted.filter(job => !FINISHED.has(String(job.status))).length || Object.values(state).filter(Boolean).length;
+  const running = sorted.reduce((n, job) => n + (!FINISHED.has(String(job.status)) ? 1 : 0) + (job.stocking_refines || []).filter(r => !FINISHED.has(String(r.status || ''))).length, 0) || Object.values(state).filter(Boolean).length;
   const tag = document.getElementById('shellRun');
   if (tag) { text(tag.querySelector('span') || tag, running ? running + ' 个任务生成中' : ''); tag.hidden = !running; }
   schedule();
@@ -728,8 +784,17 @@ function feed(root, body, {reuse, engineButton}) {
  addEventListener('jt:creator-cleared', () => load());
  addEventListener('jt:stocking-refined', () => { load(); settled(); });
  box.addEventListener('click', event => {
-  const target = event.target.closest('[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
+  const target = event.target.closest('[data-slide],[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
+  if (target.dataset.slide) {
+   const key = target.dataset.cardKey, rec = renderedCards.get(key);
+   if (rec && rec.slides.length > 1) {
+    const next = (rec.active + Number(target.dataset.slide) + rec.slides.length) % rec.slides.length;
+    cardSlide.set(key, {index: next, count: rec.slides.length});
+    render();
+   }
+   return;
+  }
   if (target.dataset.reload) { flaky.delete(target.dataset.reload); reloaded.delete(target.dataset.reload); return void render(); }
   if (target.dataset.dismiss) return void dismiss([target.dataset.dismiss], target);
   if (target.dataset.dismissAll !== undefined) return void dismiss(stale, target);
@@ -759,15 +824,24 @@ function feed(root, body, {reuse, engineButton}) {
   else if (target.dataset.open) {
    const fig = target.closest('.acc-shot');
    const figs = [...(fig?.closest('.acc-group')?.querySelectorAll('.acc-shot[data-open]') || (fig ? [fig] : []))];
-   openLightbox({
-    items: figs.map(node => ({
-     kind: 'image', src: node.dataset.open, full: node.dataset.full || node.dataset.open,
-     beforeSrc: node.dataset.before || '', beforeFull: node.dataset.beforeFull || '',
-     jobId: node.dataset.job || '', index: Number(node.dataset.index) || 0, canRefine: !!node.dataset.job,
-     label: node.dataset.before ? '左右拖动对比 · 原图 / 精修' : ''
-    })),
-    index: Math.max(0, figs.indexOf(fig))
-   });
+   const items = [];
+   let start = 0;
+   for (const node of figs) {
+    const rec = renderedCards.get(node.dataset.cardKey);
+    if (rec?.slides?.length) {
+     if (node === fig) start = items.length + rec.active;
+     for (const s of rec.slides) items.push({...s});
+    } else {
+     if (node === fig) start = items.length;
+     items.push({
+      kind: 'image', src: node.dataset.open, full: node.dataset.full || node.dataset.open,
+      beforeSrc: node.dataset.before || '', beforeFull: node.dataset.beforeFull || '',
+      jobId: node.dataset.job || '', index: Number(node.dataset.index) || 0, canRefine: !!node.dataset.job,
+      label: node.dataset.before ? '左右拖动对比 · 原图 / 精修' : ''
+     });
+    }
+   }
+   openLightbox({items, index: start});
   }
  });
  box.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target.matches('.acc-shot[data-open]')) event.target.click(); });

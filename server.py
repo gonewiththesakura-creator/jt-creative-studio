@@ -1338,7 +1338,21 @@ def scoped_history_jobs(jobs, scope=None, style=None, limit=12, before=None):
         ids = {key for key, workflow in WORKFLOWS.items() if workflow.get("kind") == "video"}
         ordered = [job for job in ordered if job.get('style_id') == 'video' or job.get("workflow") in ids]
     elif scope == "creator":
-        ordered = [job for job in ordered if job.get("workflow") == "anima02"]
+        creator_pool = [job for job in jobs if job.get("workflow") == "anima02"]
+        pool_by_id = {str(job.get("id") or ""): job for job in creator_pool if job.get("id")}
+        def _has_creator_parent(job):
+            cur, seen = job, set()
+            for _ in range(8):
+                ref = cur.get("stocking_refine_source")
+                if not isinstance(ref, dict):
+                    return bool(seen)
+                pid = str(ref.get("job_id") or "")
+                if not pid or pid in seen or pid not in pool_by_id:
+                    return bool(seen)
+                seen.add(pid)
+                cur = pool_by_id[pid]
+            return bool(seen)
+        ordered = [job for job in ordered if job.get("workflow") == "anima02" and not _has_creator_parent(job)]
         if style is not None:
             if style not in STYLE_PRESETS:
                 return []
@@ -5589,6 +5603,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     except (ValueError, TypeError, IndexError, KeyError):
                         return self._send(400, b'{"error":"invalid history cursor"}')
                 sources = scoped_history_jobs(owned_sources, scope, style, limit=limit, before=before)
+                refines_by_parent = {}
+                if scope in (None, "creator"):
+                    owned_by_id = {str(x.get("id") or ""): x for x in owned_sources if x.get("id")}
+                    for child in sorted(owned_sources, key=lambda r: (r.get("created") or 0, str(r.get("id") or ""))):
+                        if not isinstance(child.get("stocking_refine_source"), dict):
+                            continue
+                        cur, root_jid, root_idx, seen_ids = child, None, 0, set()
+                        for _ in range(8):
+                            ref = cur.get("stocking_refine_source")
+                            if not isinstance(ref, dict):
+                                break
+                            pid = str(ref.get("job_id") or "")
+                            if not pid or pid in seen_ids or pid not in owned_by_id:
+                                break
+                            seen_ids.add(pid)
+                            root_jid = pid
+                            root_idx = int(ref.get("image_index") or 0)
+                            cur = owned_by_id[pid]
+                        if not root_jid:
+                            continue
+                        pub_imgs = public_job_images(child)
+                        refined_im = next((im for im in pub_imgs if im.get("stage_id") == "stocking_refined"),
+                                          pub_imgs[0] if pub_imgs else None)
+                        refines_by_parent.setdefault(root_jid, []).append({
+                            "job_id": child.get("id"),
+                            "image_index": root_idx,
+                            "status": child.get("status"),
+                            "progress_pct": child.get("progress_pct") or 0,
+                            "provider_status": child.get("provider_status") or "",
+                            "error": public_job_error(child),
+                            "created": child.get("created"),
+                            "stocking_preset": child.get("stocking_preset") or "auto_preserve",
+                            "stocking_thickness": child.get("stocking_thickness") or "default",
+                            "stocking_strength": child.get("stocking_strength") or "standard",
+                            "image": refined_im,
+                        })
                 for src in sources:
                     allowed = (
                         "id", "workflow", "status", "provider_status",
@@ -5620,6 +5670,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     j["prompt_truncated"] = len(prompt_text) > 240
                     if scope in ('video', 'realism'):
                         j['thumbnails'] = public_video_thumbnails(src)
+                    if src.get("id") in refines_by_parent:
+                        j["stocking_refines"] = refines_by_parent[src["id"]]
                     items.append(j)
             self._send(200, json.dumps(items, ensure_ascii=False).encode())
         elif path.startswith("/api/local-preview/"):
@@ -6597,6 +6649,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._send(400, b'{"error":"target is not an image"}')
                 src_snapshot = dict(src_job)
                 target_copy = dict(target_im)
+                root_jid, root_idx = src_jid, target_idx
+                cur_src, seen_src = src_job, {src_jid}
+                for _ in range(8):
+                    ref_parent = cur_src.get("stocking_refine_source")
+                    if not isinstance(ref_parent, dict):
+                        break
+                    p_jid = str(ref_parent.get("job_id") or "")
+                    p_idx = int(ref_parent.get("image_index") or 0)
+                    p_job = _jobs.get(p_jid)
+                    if not p_jid or p_jid in seen_src or not p_job or p_job.get("status") != "done" or not session_owns_record(session_id, p_job):
+                        break
+                    p_imgs = p_job.get("images") or []
+                    if p_idx < 0 or p_idx >= len(p_imgs):
+                        break
+                    seen_src.add(p_jid)
+                    root_jid, root_idx = p_jid, p_idx
+                    cur_src = p_job
             active_id = self._running_job_id("cloud")
             if active_id:
                 return self._send(429, json.dumps({"error": "已有云端任务正在运行，请等待完成后再精修"}, ensure_ascii=False).encode())
@@ -6619,7 +6688,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "stocking_preset": stocking_preset,
                 "stocking_thickness": stocking_thickness,
                 "stocking_strength": stocking_strength,
-                "stocking_refine_source": {"job_id": src_jid, "image_index": target_idx, "image": target_copy},
+                "stocking_refine_source": {"job_id": root_jid, "image_index": root_idx, "image": target_copy},
                 "sequence_mode": "off", "generation_backend": "cloud",
                 "request_session_hash": _session_hash(session_id),
                 "seed_supported": True, "comfy_prompt_id": None,
