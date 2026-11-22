@@ -6965,6 +6965,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             next_order = 1.0
             if generation_backend == "cloud":
                 with _lock_jobs:
+                    if any(r.get("generation_backend", "cloud") == "cloud" and r.get("status") == "recovering" for r in _jobs.values()):
+                        return self._send(429, json.dumps({
+                            "error": "云端任务正在恢复中，请稍后再提交",
+                        }, ensure_ascii=False).encode(), headers=response_headers)
                     waiting_creator = sorted(
                         (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
                         key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
