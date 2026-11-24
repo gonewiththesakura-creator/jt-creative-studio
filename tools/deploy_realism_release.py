@@ -3337,6 +3337,56 @@ def reviewed_creator_queue_batch3_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT = "f06af763b68596bf349cba0cc534bd075a30aadb"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256 = "a6d6affe508211aa88f7bfa2c3537b67a6e83d05f0046e2d2b716c5e749435fa"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_FRONTEND_SHA256 = "0f91952cdf419cf672115d1dbfa38ab61e8a4d221a4ac43a3315fb3c71caa424"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RELEASE_PATHS_SHA256 = "6bebc6728ee79f95a7f18fe1e2d0d4a03c922a4022ad9022c51b1b2734fad5a8"
+
+
+def reviewed_creator_24h_preview_resilience_patch(tested_commit, current_head):
+    """Accept only the reviewed f06af76 Creator 24h feed & preview resilience fix.
+
+    f06af76 resolves burst-generation blank cards and premature <24h feed truncation:
+      - server.py: Tencent COS imageMogr2 fast preview source (1536x1536 JPEG with raw fallback),
+        PREVIEW_REQUEST_WAIT=10, PREVIEW_FETCH_LIMIT=8, PREVIEW_OWNER_PENDING_LIMIT=64, and
+        /api/jobs?scope=creator max limit=120 (keeping default limit=12 when omitted).
+      - frontend/accretion-layout.js & accretion.css: fetch limit=60 + 24h cursor pagination,
+        keyed per-group DOM reconciliation preventing 3s poll no-store thumbnail re-fetch storms,
+        2-lane probeImage pool with 7 retries, and --r aspect-ratio lock during .is-loading.
+    """
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3382,7 +3432,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_stocking_segformer_v82_patch(commit, current_head)
                                 or reviewed_stocking_segformer_v83_patch(commit, current_head)
                                 or reviewed_stocking_inline_card_patch(commit, current_head)
-                                or reviewed_creator_queue_batch3_patch(commit, current_head))
+                                or reviewed_creator_queue_batch3_patch(commit, current_head)
+                                or reviewed_creator_24h_preview_resilience_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3424,6 +3475,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_stocking_segformer_v83_patch(commit, current_head)
                           or reviewed_stocking_inline_card_patch(commit, current_head)
                           or reviewed_creator_queue_batch3_patch(commit, current_head)
+                          or reviewed_creator_24h_preview_resilience_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):

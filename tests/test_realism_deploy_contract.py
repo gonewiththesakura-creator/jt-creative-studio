@@ -1560,6 +1560,24 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 }
 
 
+CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES = {
+    'static/assets/accretion-layout.47748660c431.js': 'static/assets/accretion-layout.ff27e61842f6.js',
+    'static/assets/index.fbfcae1bd836.css': 'static/assets/index.e313983b989d.css',
+    'static/assets/main.8197ffe9719c.js': 'static/assets/main.b785778e0d3e.js',
+    'static/assets/realism.c837a857e0ef.css': 'static/assets/realism.95ea9ff104dd.css',
+    'static/assets/video.17bb883e63bc.css': 'static/assets/video.ca58d1da300f.css',
+}
+
+
+def pre_creator_24h_preview_resilience_paths(module):
+    """Candidates before f06af76 shipped 24h Creator pagination, keyed poll & COS preview resilience."""
+    return tuple(CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_creator_queue_batch3_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_creator_24h_preview_resilience_paths(module))
+
+
 CREATOR_QUEUE_BATCH3_ASSET_RENAMES = {
     'static/assets/accretion-layout.ff27e61842f6.js': 'static/assets/accretion-layout.c02a46ca2339.js',
     'static/assets/index.e313983b989d.css': 'static/assets/index.5d16776b8b1f.css',
@@ -1573,7 +1591,7 @@ CREATOR_QUEUE_BATCH3_ASSET_RENAMES = {
 
 def pre_creator_queue_batch3_paths(module):
     """Candidates before 5b20ff6 shipped Batch 3 Creator cloud generation & single-refine queue."""
-    return tuple(CREATOR_QUEUE_BATCH3_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(CREATOR_QUEUE_BATCH3_ASSET_RENAMES.get(path, path) for path in pre_creator_24h_preview_resilience_paths(module))
 
 
 def use_stocking_inline_card_paths(monkeypatch, module):
@@ -2642,13 +2660,14 @@ def test_stocking_inline_card_exception_rejects_a_changed_release_path_set(monke
 CREATOR_QUEUE_BATCH3_HEAD = '73220fb8a95d26f447a00bdf1614605573040619'
 
 
-def test_creator_queue_batch3_exception_accepts_the_exact_reviewed_payload():
+def test_creator_queue_batch3_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
     assert module.REVIEWED_CREATOR_QUEUE_BATCH3_COMMIT == CREATOR_QUEUE_BATCH3_HEAD
     assert module.REVIEWED_CREATOR_QUEUE_BATCH3_RUNTIME_SHA256 == (
         '3dfa746bef14aeee298ad14e4eafad0f149d90e080d6295fdd0d09f196783b6d')
     assert module.REVIEWED_CREATOR_QUEUE_BATCH3_FRONTEND_SHA256 == (
         'be67c528655ad36846618c2e96ba893c7335d791c2bf75d9a33f16ed72782b45')
+    use_creator_queue_batch3_paths(monkeypatch, module)
     assert set(CREATOR_QUEUE_BATCH3_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_CREATOR_QUEUE_BATCH3_RELEASE_PATHS_SHA256 == (
@@ -2666,6 +2685,7 @@ def test_creator_queue_batch3_exception_rejects_other_commits(current):
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_creator_queue_batch3_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_creator_queue_batch3_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2681,3 +2701,47 @@ def test_creator_queue_batch3_exception_rejects_a_changed_release_path_set(monke
     module = load_module()
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_creator_queue_batch3_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_QUEUE_BATCH3_HEAD)
+
+
+CREATOR_24H_PREVIEW_RESILIENCE_HEAD = 'f06af763b68596bf349cba0cc534bd075a30aadb'
+
+
+def test_creator_24h_preview_resilience_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT == CREATOR_24H_PREVIEW_RESILIENCE_HEAD
+    assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256 == (
+        'a6d6affe508211aa88f7bfa2c3537b67a6e83d05f0046e2d2b716c5e749435fa')
+    assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_FRONTEND_SHA256 == (
+        '0f91952cdf419cf672115d1dbfa38ab61e8a4d221a4ac43a3315fb3c71caa424')
+    assert set(CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RELEASE_PATHS_SHA256 == (
+        '6bebc6728ee79f95a7f18fe1e2d0d4a03c922a4022ad9022c51b1b2734fad5a8')
+    assert module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
+    assert not module.reviewed_creator_24h_preview_resilience_patch('unreviewed-canary', CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
+
+
+@pytest.mark.parametrize('current', [CREATOR_QUEUE_BATCH3_HEAD, STOCKING_INLINE_CARD_HEAD, 'f06af76', 'HEAD', 'A' * 40, None])
+def test_creator_24h_preview_resilience_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_creator_24h_preview_resilience_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
+
+
+def test_creator_24h_preview_resilience_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
