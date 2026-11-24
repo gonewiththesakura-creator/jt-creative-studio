@@ -1561,16 +1561,19 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 
 
 CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES = {
-    'static/assets/accretion-layout.47748660c431.js': 'static/assets/accretion-layout.ff27e61842f6.js',
+    'static/assets/accretion-layout.6009bf768051.js': 'static/assets/accretion-layout.ff27e61842f6.js',
+    'static/assets/app.c90001623666.css': 'static/assets/app.2237c83e43d6.css',
     'static/assets/index.fbfcae1bd836.css': 'static/assets/index.e313983b989d.css',
-    'static/assets/main.8197ffe9719c.js': 'static/assets/main.b785778e0d3e.js',
+    'static/assets/main.8a21e39ce364.js': 'static/assets/main.b785778e0d3e.js',
+    'static/assets/media-actions.f50a004b4926.js': 'static/assets/media-actions.9a2e9d606920.js',
     'static/assets/realism.c837a857e0ef.css': 'static/assets/realism.95ea9ff104dd.css',
-    'static/assets/video.17bb883e63bc.css': 'static/assets/video.ca58d1da300f.css',
+    'static/assets/video.036e4309fbbf.js': 'static/assets/video.e4e69efffbb8.js',
+    'static/assets/video.260c2f6bf5b6.css': 'static/assets/video.ca58d1da300f.css',
 }
 
 
 def pre_creator_24h_preview_resilience_paths(module):
-    """Candidates before f06af76 shipped 24h Creator pagination, keyed poll & COS preview resilience."""
+    """Candidates before df90013 shipped 24h Creator pagination, COS preview & video playback resilience."""
     return tuple(CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
 
 
@@ -2703,25 +2706,25 @@ def test_creator_queue_batch3_exception_rejects_a_changed_release_path_set(monke
     assert not module.reviewed_creator_queue_batch3_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_QUEUE_BATCH3_HEAD)
 
 
-CREATOR_24H_PREVIEW_RESILIENCE_HEAD = 'f06af763b68596bf349cba0cc534bd075a30aadb'
+CREATOR_24H_PREVIEW_RESILIENCE_HEAD = 'df90013036014a42963f41d58ce2c4ff2286399c'
 
 
 def test_creator_24h_preview_resilience_exception_accepts_the_exact_reviewed_payload():
     module = load_module()
     assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT == CREATOR_24H_PREVIEW_RESILIENCE_HEAD
     assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256 == (
-        'a6d6affe508211aa88f7bfa2c3537b67a6e83d05f0046e2d2b716c5e749435fa')
+        'a363036d566a6dffa327ba050c62f00049f73a468acf72a9e46525a34fc41344')
     assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_FRONTEND_SHA256 == (
-        '0f91952cdf419cf672115d1dbfa38ab61e8a4d221a4ac43a3315fb3c71caa424')
+        '4f921d614ee2fc3960e2f303de127383c3c8c7ec4d52a5f2e2a15d47609b8318')
     assert set(CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
     paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
     assert paths_digest == module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RELEASE_PATHS_SHA256 == (
-        '6bebc6728ee79f95a7f18fe1e2d0d4a03c922a4022ad9022c51b1b2734fad5a8')
+        'c98d10f75e413475b4ccc93ee44895bd9404078212b919c4473614c42512c3c6')
     assert module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
     assert not module.reviewed_creator_24h_preview_resilience_patch('unreviewed-canary', CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
 
 
-@pytest.mark.parametrize('current', [CREATOR_QUEUE_BATCH3_HEAD, STOCKING_INLINE_CARD_HEAD, 'f06af76', 'HEAD', 'A' * 40, None])
+@pytest.mark.parametrize('current', [CREATOR_QUEUE_BATCH3_HEAD, STOCKING_INLINE_CARD_HEAD, 'f06af76', 'df90013', 'HEAD', 'A' * 40, None])
 def test_creator_24h_preview_resilience_exception_rejects_other_commits(current):
     module = load_module()
     assert not module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)

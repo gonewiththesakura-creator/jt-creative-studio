@@ -3337,22 +3337,26 @@ def reviewed_creator_queue_batch3_patch(tested_commit, current_head):
         return False
 
 
-REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT = "f06af763b68596bf349cba0cc534bd075a30aadb"
-REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256 = "a6d6affe508211aa88f7bfa2c3537b67a6e83d05f0046e2d2b716c5e749435fa"
-REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_FRONTEND_SHA256 = "0f91952cdf419cf672115d1dbfa38ab61e8a4d221a4ac43a3315fb3c71caa424"
-REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RELEASE_PATHS_SHA256 = "6bebc6728ee79f95a7f18fe1e2d0d4a03c922a4022ad9022c51b1b2734fad5a8"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT = "df90013036014a42963f41d58ce2c4ff2286399c"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256 = "a363036d566a6dffa327ba050c62f00049f73a468acf72a9e46525a34fc41344"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_FRONTEND_SHA256 = "4f921d614ee2fc3960e2f303de127383c3c8c7ec4d52a5f2e2a15d47609b8318"
+REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RELEASE_PATHS_SHA256 = "c98d10f75e413475b4ccc93ee44895bd9404078212b919c4473614c42512c3c6"
 
 
 def reviewed_creator_24h_preview_resilience_patch(tested_commit, current_head):
-    """Accept only the reviewed f06af76 Creator 24h feed & preview resilience fix.
+    """Accept only the reviewed df90013 Creator 24h feed, preview & video Range playback resilience fix.
 
-    f06af76 resolves burst-generation blank cards and premature <24h feed truncation:
+    f06af76 + df90013 resolve burst-generation blank cards, <24h Creator feed truncation, and
+    non-faststart MP4 Range seek self-collision / player recovery failures:
       - server.py: Tencent COS imageMogr2 fast preview source (1536x1536 JPEG with raw fallback),
-        PREVIEW_REQUEST_WAIT=10, PREVIEW_FETCH_LIMIT=8, PREVIEW_OWNER_PENDING_LIMIT=64, and
-        /api/jobs?scope=creator max limit=120 (keeping default limit=12 when omitted).
-      - frontend/accretion-layout.js & accretion.css: fetch limit=60 + 24h cursor pagination,
-        keyed per-group DOM reconciliation preventing 3s poll no-store thumbnail re-fetch storms,
-        2-lane probeImage pool with 7 retries, and --r aspect-ratio lock during .is-loading.
+        PREVIEW_REQUEST_WAIT=10, PREVIEW_FETCH_LIMIT=8, PREVIEW_OWNER_PENDING_LIMIT=64,
+        /api/jobs?scope=creator max limit=120 (keeping default limit=12 when omitted), and
+        video Range slot_wait=2.5s handoff on /api/result-media/.
+      - membership_media.py: early client-disconnect detection + 64KB chunked streaming so aborted
+        HTTP Range probes release MediaOwnerSlots promptly.
+      - frontend/sources & rebuilt bundles: Creator limit=60 + 24h cursor pagination, keyed
+        per-group DOM reconciliation, 2-lane probeImage pool, --r loading aspect-ratio lock,
+        hidden-route probe/poll pausing, and /video + #jtLightbox auto-retry & player teardown.
     """
     if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
             or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
