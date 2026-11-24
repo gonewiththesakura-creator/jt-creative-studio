@@ -558,3 +558,146 @@ def test_creator_24h_feed_shows_over_12_batches_and_keyed_poll_never_refetches_t
         assert thumb_hits.get('/api/rh-preview/donejob00014/0') == 1, thumb_hits
         browser.close()
 
+
+def test_non_faststart_video_range_probe_and_player_retry_recover_cleanly(membership_env, monkeypatch, tmp_path):
+    """2026-11-24: video Range handoff avoids 499->503 self-collision and both /video + lightbox players retry transient 503."""
+    import io
+    import mimetypes
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from types import SimpleNamespace
+    from urllib.parse import urlparse
+    from playwright.sync_api import sync_playwright, expect
+    import membership_media
+    from test_membership_http import activate, put_job, request
+
+    env = membership_env
+    activate(env, 'alice')
+    vid_hex = 'f' + '1' * 11
+    put_job(env, 'alice', vid_hex, 'done', workflow='member-video', style_id='video', video_queued=False,
+            images=[{'url': 'https://cdn.example/video.mp4', 'file': 'video.mp4', 'file_type': 'mp4', 'remote': True}])
+
+    # Restore real stream_media and mock open_media to verify Range slot handoff vs non-Range 503.
+    monkeypatch.setattr(env.panel, 'stream_media', membership_media.stream_media)
+
+    def fake_open(url, byte_range, **kwargs):
+        data = b'0123456789abcdef'
+        headers = {'Content-Type': 'video/mp4', 'Content-Length': str(len(data)),
+                   'Content-Range': f'bytes 0-{len(data) - 1}/32'}
+        body = io.BytesIO(data)
+        resp = SimpleNamespace(status=206 if byte_range else 200,
+                               getheader=lambda k, d=None: headers.get(k, d), read1=body.read)
+        return SimpleNamespace(close=lambda: None), resp
+
+    monkeypatch.setattr(membership_media, 'open_media', fake_open)
+    path = '/api/result-media/' + vid_hex + '/0'
+    handler = SimpleNamespace(server=env.httpd, path=path, _membership_session={'user': env.users['alice']})
+    leases = [membership_media.acquire_media_slot(handler), membership_media.acquire_media_slot(handler)]
+    assert all(leases)
+    try:
+        # Non-Range request stays zero-wait (503 immediately while 2 slots busy).
+        assert request(env, 'GET', path, user='alice')[0] == 503
+        # Releasing one slot after 0.18s lets a video Range seek wait briefly and succeed with 206.
+        timer = threading.Timer(0.18, lambda: leases and membership_media.release_media_slot(leases.pop()))
+        timer.start()
+        try:
+            st, body, hdrs = request(env, 'GET', path, user='alice', headers={'Range': 'bytes=0-15'})
+            assert st == 206 and body == b'0123456789abcdef' and 'Content-Range' in dict(hdrs)
+        finally:
+            timer.cancel()
+    finally:
+        while leases:
+            membership_media.release_media_slot(leases.pop())
+
+    # Playwright verification: non-faststart MP4 + transient 503 on both /video main player and #jtLightbox.
+    mp4 = tmp_path / 'nonfaststart.mp4'
+    subprocess.run([shutil.which('ffmpeg'), '-v', 'error', '-f', 'lavfi', '-i', 'color=c=orange:s=160x90:r=12',
+                    '-t', '0.5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', str(mp4)], check=True)
+    mp4_bytes = mp4.read_bytes()
+    vid_item = {'url': '/api/result-media/vid000000001/0', 'preview_url': '/api/result-media/vid000000001/0',
+                'file': 'nonfaststart.mp4', 'file_type': 'mp4', 'remote': True}
+    vid_job = {'id': 'vid000000001', 'status': 'done', 'workflow': 'h3_pose', 'wf_name': 'H3 姿势迁移',
+               'created': time.time() - 60, 'editable': False, 'cancellable': False, 'images': [vid_item]}
+    root = Path(__file__).resolve().parents[1]
+    fail_next = {'n': 2}
+    media_hits = []
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=['--disable-webgl'])
+        page = browser.new_page(viewport={'width': 1280, 'height': 800})
+
+        def serve(route):
+            req = route.request
+            parsed = urlparse(req.url)
+            if parsed.path == '/api/auth/me':
+                return route.fulfill(json={'enabled': False, 'authenticated': False})
+            if parsed.path == '/api/workflows':
+                return route.fulfill(json=[{'id': 'h3_pose', 'name': 'H3 姿势迁移', 'kind': 'video',
+                                           'section': '动作迁移', 'rh_media': {}, 'rh_params': {}}])
+            if parsed.path == '/api/video-queue':
+                return route.fulfill(json={'running': 0, 'limit': 2, 'waiting': 0, 'draining': False, 'jobs': [vid_job]})
+            if parsed.path == '/api/jobs':
+                return route.fulfill(json=[vid_job])
+            if parsed.path == '/api/job/vid000000001':
+                return route.fulfill(json=vid_job)
+            if parsed.path == '/api/result-media/vid000000001/0':
+                media_hits.append(req.headers.get('range', ''))
+                if fail_next['n'] > 0:
+                    fail_next['n'] -= 1
+                    return route.fulfill(status=503, content_type='application/json',
+                                         body='{"error":"media capacity busy"}')
+                rng = req.headers.get('range', '')
+                m = re.fullmatch(r'bytes=(\d+)-(\d*)', rng)
+                total = len(mp4_bytes)
+                start = int(m.group(1)) if m else 0
+                end = int(m.group(2)) if (m and m.group(2)) else total - 1
+                end = min(end, total - 1)
+                chunk = mp4_bytes[start:end + 1]
+                return route.fulfill(
+                    status=206 if m else 200,
+                    body=chunk,
+                    content_type='video/mp4',
+                    headers={
+                        'Accept-Ranges': 'bytes',
+                        'Content-Length': str(len(chunk)),
+                        **({'Content-Range': f'bytes {start}-{end}/{total}'} if m else {}),
+                    },
+                )
+            if parsed.path.startswith('/api/'):
+                return route.fulfill(json=[])
+            file = root / ('static/app.html' if parsed.path in ('/', '/video', '/realism') else parsed.path.lstrip('/'))
+            if file.resolve().is_relative_to(root / 'static') and file.is_file():
+                return route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file)[0] or 'application/octet-stream')
+            return route.fulfill(status=404)
+
+        page.route('**/*', serve)
+        page.goto('http://fixture.test/video')
+        host = page.locator('.page-host:not([hidden])')
+        player = host.locator('#galleryMain video')
+        expect(player).to_be_visible(timeout=10000)
+        page.wait_for_function("""() => {
+            const root = document.querySelector('.page-host:not([hidden])')?.shadowRoot || document;
+            const v = root.querySelector('#galleryMain video');
+            return v && !v.error && v.readyState >= 1 && v.videoWidth === 160;
+        }""", timeout=10000)
+        assert fail_next['n'] == 0 and len(media_hits) >= 3
+
+        # Open library (#histOpen) and verify #jtLightbox video also recovers from a 503.
+        fail_next['n'] = 1
+        hits_before = len(media_hits)
+        page.locator('#histOpen').first.click()
+        play_btn = host.locator('#histList').get_by_role('button', name='播放结果').first
+        expect(play_btn).to_be_visible(timeout=5000)
+        play_btn.click()
+        lb_video = page.locator('#jtLightbox video')
+        expect(lb_video).to_be_visible(timeout=10000)
+        page.wait_for_function("""() => {
+            const v = document.querySelector('#jtLightbox video');
+            return v && !v.error && v.readyState >= 1 && v.videoWidth === 160;
+        }""", timeout=10000)
+        assert fail_next['n'] == 0 and len(media_hits) > hits_before + 1
+        browser.close()
+
+

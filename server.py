@@ -5440,7 +5440,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 cache = 'private, max-age=3600'
                 if self.headers.get('If-None-Match') == etag:
                     return self._send(304, b'', headers={'ETag': etag, 'Cache-Control': cache, 'Vary': 'Cookie'})
-                return stream_media(self, item['url'], filename, cache_control=cache, etag=etag)
+                return stream_media(self, item['url'], filename, cache_control=cache, etag=etag,
+                                    slot_wait=2.5 if self.headers.get('Range') else 0.0)
             return stream_media(self, item['url'], filename)
         if path == '/api/media-library':
             return self._send(410, json.dumps({'error': '临时素材库已取消，请刷新页面使用个人直传'}, ensure_ascii=False).encode())

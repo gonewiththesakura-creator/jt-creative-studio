@@ -120,8 +120,9 @@ function zoomable(root) {
   const img = event.target, src = img.matches?.('.history-thumbnail img') && img.getAttribute('src');
   if (!src || img.dataset.settling) return;
   img.dataset.settling = '1'; img.style.visibility = 'hidden';
-  settleImage(src).then(verdict => {
+  settleImage(src, () => !!root.host?.hidden).then(verdict => {
    if (!img.isConnected) return;
+   if (verdict === 'defer') { delete img.dataset.settling; img.style.visibility = ''; return; }
    const reloads = Number(img.dataset.reloads) || 0;
    if (verdict === 'ok' && reloads < 4) { img.dataset.reloads = reloads + 1; delete img.dataset.settling; img.style.visibility = ''; img.src = src; return; }
    const card = img.closest('.history-card');
@@ -154,10 +155,12 @@ function probeImage(src) {
  probeLanes[idx] = run.catch(() => {});
  return run;
 }
-function settleImage(src) {
+function settleImage(src, shouldDefer) {
+ if (shouldDefer?.()) return Promise.resolve('defer');
  if (!settlingImages.has(src)) settlingImages.set(src, (async () => {
   await pause(700);
   for (let attempt = 0; ; attempt++) {
+   if (shouldDefer?.()) return 'defer';
    const verdict = await probeImage(src);
    if (verdict !== 'retry') return verdict;
    if (attempt >= RETRY_DELAYS.length) return 'flaky';
@@ -634,6 +637,7 @@ function feed(root, body, {reuse, engineButton}) {
  }
  function schedule() {
   clearTimeout(timer);
+  if (root.host?.hidden) return;
   const state = busy();
   if (Object.values(state).some(Boolean) || allJobs().some(job => !FINISHED.has(String(job.status)) || hasRunningRefines(job))) timer = setTimeout(load, 3000);
  }
@@ -855,7 +859,11 @@ function feed(root, body, {reuse, engineButton}) {
   if (!src || img.dataset.settling || broken.has(src) || flaky.has(src)) return;
   img.dataset.settling = '1'; img.style.visibility = 'hidden';
   img.closest('.acc-shot')?.classList.add('is-loading');
-  settleImage(src).then(verdict => {
+  settleImage(src, () => !!root.host?.hidden).then(verdict => {
+   if (verdict === 'defer') {
+    for (const node of box.querySelectorAll('img.acc-art')) if (node.getAttribute('src') === src) delete node.dataset.settling;
+    return;
+   }
    const reloads = (reloaded.get(src) || 0) + 1;
    if (verdict === 'ok' && reloads <= 4) {
     reloaded.set(src, reloads);
@@ -956,7 +964,16 @@ function feed(root, body, {reuse, engineButton}) {
  for (const id of ['genCloudBtn', 'genLocalBtn', 'genApiBtn']) watch.observe($(id), {attributes:true, attributeFilter:['class', 'aria-busy']});
  const results = new MutationObserver(() => load());
  for (const id of ['genCloudResult', 'genLocalResult', 'genApiResult']) if ($(id)) results.observe($(id), {childList:true});
- addEventListener('jt:route', event => { if (event.detail.path === '/') load(); });
+ addEventListener('jt:route', event => {
+  if (event.detail.path !== '/') { clearTimeout(timer); return; }
+  for (const node of box.querySelectorAll('img.acc-art')) {
+   if (node.style.visibility === 'hidden' && !node.dataset.settling) {
+    const s = node.getAttribute('src');
+    if (s && !broken.has(s) && !flaky.has(s)) { node.style.visibility = ''; node.src = s; }
+   }
+  }
+  load();
+ });
  load();
 }
 

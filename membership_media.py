@@ -4,6 +4,7 @@ import ipaddress
 import os
 import pathlib
 import re
+import select
 import socket
 import ssl
 import tempfile
@@ -215,8 +216,33 @@ def download_media(url, dest, *, timeout=900, max_bytes=MAX_MEDIA_BYTES, validat
             part.unlink(missing_ok=True)
 
 
-def stream_media(handler, url, filename, *, cache_control='private, no-store', etag=None):
+def _client_disconnected(handler):
+    sock = getattr(handler, 'connection', None)
+    if sock is None or not hasattr(sock, 'fileno'):
+        return False
+    try:
+        fd = sock.fileno()
+        if fd < 0:
+            return True
+        readable, _, _ = select.select([sock], [], [], 0)
+        if not readable:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b''
+    except (BlockingIOError, InterruptedError):
+        return False
+    except OSError:
+        return True
+
+
+def stream_media(handler, url, filename, *, cache_control='private, no-store', etag=None, slot_wait=0.0):
     lease = acquire_media_slot(handler)
+    if lease is None and slot_wait > 0:
+        wait_deadline = time.monotonic() + min(float(slot_wait), 3.0)
+        while lease is None and time.monotonic() < wait_deadline:
+            if _client_disconnected(handler):
+                return
+            time.sleep(0.04)
+            lease = acquire_media_slot(handler)
     if lease is None:
         handler._send(503, b'{"error":"media capacity busy"}', headers={'Retry-After':'3'})
         return
@@ -252,18 +278,21 @@ def stream_media(handler, url, filename, *, cache_control='private, no-store', e
         deadline = time.monotonic() + 180
         total = 0
         while time.monotonic() < deadline:
+            if _client_disconnected(handler):
+                break
             sock = getattr(connection, 'sock', None) or getattr(getattr(getattr(response, 'fp', None), 'raw', None), '_sock', None)
             if sock:
                 sock.settimeout(min(20, max(.01, deadline - time.monotonic())))
             # read1 returns available data instead of waiting indefinitely for
             # a complete buffer while a slow peer drips occasional bytes.
-            data = response.read1(256 * 1024)
+            data = response.read1(64 * 1024)
             if not data:
                 break
             total += len(data)
             if total > MAX_MEDIA_BYTES:
                 break
             handler.wfile.write(data)
+            handler.wfile.flush()
     except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError, ValueError, http.client.HTTPException):
         if not started:
             handler._send(502, '{"error":"文件暂时无法读取，请稍后重试"}'.encode())

@@ -108,9 +108,12 @@ function lbHasOriginal(item) {
  const beforeDiff = item.beforeSrc && item.beforeFull && item.beforeFull !== item.beforeSrc;
  return !!(afterDiff || beforeDiff);
 }
+function lbStopVideos(box) {
+ box?.querySelectorAll('video').forEach(v => { v.pause(); v.removeAttribute('src'); v.load(); });
+}
 function lbShow() {
  const item = lbItems[lbAt], stage = lightbox.querySelector('.lb-stage');
- stage.querySelector('video')?.pause();
+ lbStopVideos(stage);
  const isCmp = item.kind !== 'video' && !!item.beforeSrc;
  const afterUrl = item.showingOriginal && item.full ? item.full : (item.src || item.full);
  const beforeUrl = item.showingOriginal && item.beforeFull ? item.beforeFull : item.beforeSrc;
@@ -131,9 +134,41 @@ function lbShow() {
   stage.replaceChildren(wrap);
  } else {
   const media = document.createElement(item.kind === 'video' ? 'video' : 'img');
-  if (item.kind === 'video') { media.controls = true; media.playsInline = true; media.autoplay = true; media.src = item.full || item.src; }
-  else { media.alt = item.label || '作品'; media.src = afterUrl; media.title = '点击全屏'; }
-  stage.replaceChildren(media);
+  if (item.kind === 'video') {
+   media.controls = true; media.playsInline = true; media.autoplay = true; media.preload = 'metadata';
+   const err = document.createElement('div'), msg = document.createElement('span'), retry = document.createElement('button');
+   err.className = 'lb-video-err'; err.hidden = true;
+   retry.type = 'button'; retry.className = 'lb-btn'; retry.textContent = '重新加载视频';
+   err.append(msg, retry);
+   let tries = 0, retryTimer = 0;
+   const delays = [900, 1800, 3000, 4500];
+   const reloadVideo = () => {
+    clearTimeout(retryTimer);
+    if (!media.isConnected || lbItems[lbAt] !== item) return;
+    err.hidden = true;
+    media.load();
+    media.play().catch(() => {});
+   };
+   retry.onclick = event => { event.stopPropagation(); tries = 0; reloadVideo(); };
+   media.onloadeddata = () => { clearTimeout(retryTimer); err.hidden = true; };
+   media.onerror = () => {
+    if (!media.isConnected || lbItems[lbAt] !== item) return;
+    if (tries < delays.length) {
+     msg.textContent = `视频通道繁忙，正在自动重试（${tries + 1}/${delays.length}）…`;
+     err.hidden = false;
+     clearTimeout(retryTimer);
+     retryTimer = setTimeout(reloadVideo, delays[tries++]);
+    } else {
+     msg.textContent = '视频暂时未能加载，请点击重试';
+     err.hidden = false;
+    }
+   };
+   media.src = item.full || item.src;
+   stage.replaceChildren(media, err);
+  } else {
+   media.alt = item.label || '作品'; media.src = afterUrl; media.title = '点击全屏';
+   stage.replaceChildren(media);
+  }
  }
  lightbox.querySelector('.lb-note').textContent = [item.label, lbItems.length > 1 ? (lbAt + 1) + ' / ' + lbItems.length : ''].filter(Boolean).join(' · ');
  const download = lightbox.querySelector('[data-lb=download]'), dlBefore = lightbox.querySelector('[data-lb=download-before]'), fav = lightbox.querySelector('[data-lb=fav]'), orig = lightbox.querySelector('[data-lb=original]'), refine = lightbox.querySelector('[data-lb=refine]'), cmpBtn = lightbox.querySelector('[data-lb=cmp]');
@@ -154,7 +189,7 @@ export function closeLightbox() {
  if (!lightbox || lightbox.hidden) return;
  lbDrag = null;
  if (document.fullscreenElement === lightbox) document.exitFullscreen().catch(() => {});
- lightbox.querySelector('video')?.pause();
+ lbStopVideos(lightbox);
  lightbox.querySelector('.lb-stage').replaceChildren();
  lightbox.hidden = true;
  lbFocus?.focus?.(); lbFocus = null;
@@ -220,7 +255,7 @@ export function openLightbox({items = [], index = 0} = {}) {
    else if (action) return;
    else if (event.target.closest('.lb-cmp')) return;
    else if (event.target.matches('.lb-stage img')) fullscreen();
-   else if (!event.target.closest('video')) closeLightbox(); // the backdrop
+   else if (!event.target.closest('video,.lb-video-err')) closeLightbox(); // the backdrop
   });
   // Capture on window: Escape closes the lightbox only, not the library underneath it.
   addEventListener('keydown', event => {
