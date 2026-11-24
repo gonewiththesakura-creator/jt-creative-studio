@@ -409,3 +409,152 @@ def test_feed_uses_thumbs_and_lightbox_shows_before_after_and_ondemand_original(
         page.keyboard.press('Escape')
         expect(box).to_be_hidden()
         browser.close()
+
+
+def test_cos_myqcloud_preview_uses_imagemogr2_fast_derivative_and_falls_back(image_env, monkeypatch):
+    """2026-11-24: COS myqcloud previews fetch compact imageMogr2 JPEG first, fallback to raw, and leave non-COS URLs alone."""
+    env = image_env
+    assert env.panel.PREVIEW_FETCH_LIMIT == 8
+    assert env.panel.PREVIEW_OWNER_PENDING_LIMIT == 64
+
+    calls = []
+
+    def fake_download(url, destination, **kwargs):
+        calls.append((url, kwargs))
+        destination.write_bytes(png((16, 16)))
+
+    monkeypatch.setattr(env.panel, 'download_media', fake_download)
+    cos_item = {'url': 'https://rh-hk-images-1252422369.cos.ap-hongkong.myqcloud.com/output/raw.png', 'file': 'raw.png'}
+    data = env.panel._download_preview_source(cos_item, 50_000_000)
+    assert data and cos_item['url'].endswith('/output/raw.png')
+    assert len(calls) == 1
+    assert calls[0][0] == 'https://rh-hk-images-1252422369.cos.ap-hongkong.myqcloud.com/output/raw.png?imageMogr2/thumbnail/1536x1536>/format/jpg/quality/88'
+    assert calls[0][1]['timeout'] == 45
+
+    calls.clear()
+
+    def flaky_ci_download(url, destination, **kwargs):
+        calls.append((url, kwargs))
+        if 'imageMogr2/' in url:
+            raise RuntimeError('ci unavailable')
+        destination.write_bytes(png((16, 16)))
+
+    monkeypatch.setattr(env.panel, 'download_media', flaky_ci_download)
+    data_fallback = env.panel._download_preview_source(cos_item, 50_000_000)
+    assert data_fallback and len(calls) == 2
+    assert 'imageMogr2/' in calls[0][0]
+    assert calls[1][0] == cos_item['url'] and calls[1][1]['timeout'] == env.panel.PREVIEW_SOURCE_TIMEOUT
+
+    calls.clear()
+    monkeypatch.setattr(env.panel, 'download_media', fake_download)
+    other_item = {'url': 'https://cdn.example/out.png?token=1', 'file': 'out.png'}
+    data_other = env.panel._download_preview_source(other_item, 50_000_000)
+    assert data_other and len(calls) == 1
+    assert calls[0][0] == other_item['url']
+    assert calls[0][1] == {'timeout': env.panel.PREVIEW_SOURCE_TIMEOUT, 'max_bytes': 50_000_000}
+
+
+def test_creator_24h_feed_shows_over_12_batches_and_keyed_poll_never_refetches_thumbs(membership_env):
+    """2026-11-24: Creator feed shows >12 <24h batches via limit=60 and never wipes completed <img> DOM nodes on poll."""
+    import json
+    import mimetypes
+    from pathlib import Path
+    from urllib.parse import quote, urlparse
+    from playwright.sync_api import sync_playwright, expect
+    from test_membership_http import activate, json_request, put_job
+
+    env = membership_env
+    activate(env, 'alice')
+    now = time.time()
+    for i in range(25):
+        put_job(env, 'alice', f'batch{i:07d}', 'done', workflow='anima02', style_id='sketch',
+                video_queued=False, created=now - (25 - i) * 60)
+
+    # Default omitted limit stays 12 for legacy callers; limit=60 returns all 25 <24h creator batches.
+    st_default, default_rows, _ = json_request(env, 'GET', '/api/jobs?scope=creator', user='alice')
+    assert st_default == 200 and len(default_rows) == 12
+    st_60, rows_60, _ = json_request(env, 'GET', '/api/jobs?scope=creator&limit=60', user='alice')
+    assert st_60 == 200 and len(rows_60) == 25 and rows_60[0]['id'] == 'batch0000024'
+
+    st_p1, p1, _ = json_request(env, 'GET', '/api/jobs?scope=creator&limit=10', user='alice')
+    cursor = quote(json.dumps([p1[-1]['created'], p1[-1]['id']]), safe='')
+    st_p2, p2, _ = json_request(env, 'GET', f'/api/jobs?scope=creator&limit=10&before={cursor}', user='alice')
+    assert st_p1 == 200 and st_p2 == 200 and len(p1) == 10 and len(p2) == 10
+    assert not ({r['id'] for r in p1} & {r['id'] for r in p2})
+
+    root = Path(__file__).resolve().parents[1]
+    pic = png((64, 96))
+    poll_count = {'n': 0}
+    thumb_hits = {}
+    base_ts = time.time()
+    completed_jobs = [
+        {
+            'id': f'donejob{i:05d}', 'status': 'done', 'generation_backend': 'cloud', 'style_id': 'sketch',
+            'width': 768, 'height': 1360, 'batch': 1, 'seed': i, 'created': base_ts - 600 + i * 10,
+            'images': [
+                {'url': f'/api/result-media/donejob{i:05d}/0',
+                 'preview_url': f'/api/rh-preview/donejob{i:05d}/0?size=view',
+                 'thumb_url': f'/api/rh-preview/donejob{i:05d}/0?size=thumb'},
+            ],
+        }
+        for i in range(16)
+    ]
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True, args=['--disable-webgl'])
+        page = browser.new_page(viewport={'width': 1280, 'height': 800})
+
+        def serve(route):
+            parsed = urlparse(route.request.url)
+            if parsed.path == '/api/auth/me':
+                return route.fulfill(json={'enabled': False, 'authenticated': False})
+            if parsed.path == '/api/jobs':
+                poll_count['n'] += 1
+                pct = min(90, 15 + (poll_count['n'] - 1) * 40)
+                running = {
+                    'id': 'runjob000001', 'status': 'running', 'generation_backend': 'cloud', 'style_id': 'sketch',
+                    'width': 768, 'height': 1360, 'batch': 1, 'progress_pct': pct, 'created': base_ts + 100,
+                    'images': [],
+                }
+                return route.fulfill(json=[running, *completed_jobs])
+            if parsed.path.startswith('/api/rh-preview/'):
+                thumb_hits[parsed.path] = thumb_hits.get(parsed.path, 0) + 1
+                return route.fulfill(body=pic, content_type='image/png',
+                                     headers={'Cache-Control': 'private, no-store'})
+            if parsed.path.startswith('/api/'):
+                return route.fulfill(json=[])
+            file = root / ('static/app.html' if parsed.path == '/' else parsed.path.lstrip('/'))
+            if file.resolve().is_relative_to(root / 'static') and file.is_file():
+                return route.fulfill(body=file.read_bytes(), content_type=mimetypes.guess_type(file)[0] or 'application/octet-stream')
+            return route.fulfill(status=404)
+
+        page.route('**/*', serve)
+        page.goto('http://fixture.test/')
+        host = page.locator('.page-host:not([hidden])')
+        expect(host.locator('.acc-group')).to_have_count(17, timeout=10000)
+        newest_done = host.locator('.acc-group[data-job="donejob00015"]')
+        shot_box = newest_done.locator('.acc-shot').first.bounding_box()
+        assert shot_box and shot_box['height'] > 200, shot_box
+        expect(newest_done.locator('img.acc-art')).to_be_visible()
+
+        page.evaluate("""() => {
+            const root = document.querySelector('.page-host:not([hidden])')?.shadowRoot || document;
+            window.__savedImgs = {
+                a: root.querySelector('.acc-group[data-job="donejob00015"] img.acc-art'),
+                b: root.querySelector('.acc-group[data-job="donejob00014"] img.acc-art'),
+            };
+        }""")
+        expect(host.locator('.acc-group[data-job="runjob000001"] .acc-prog b')).to_have_text('90%', timeout=12000)
+        assert poll_count['n'] >= 3
+        kept = page.evaluate("""() => {
+            const root = document.querySelector('.page-host:not([hidden])')?.shadowRoot || document;
+            return {
+                sameA: !!window.__savedImgs.a && root.querySelector('.acc-group[data-job="donejob00015"] img.acc-art') === window.__savedImgs.a,
+                sameB: !!window.__savedImgs.b && root.querySelector('.acc-group[data-job="donejob00014"] img.acc-art') === window.__savedImgs.b,
+            };
+        }""")
+        assert kept == {'sameA': True, 'sameB': True}, kept
+        assert thumb_hits.get('/api/rh-preview/donejob00015/0') == 1, thumb_hits
+        assert thumb_hits.get('/api/rh-preview/donejob00014/0') == 1, thumb_hits
+        browser.close()
+

@@ -116,14 +116,14 @@ function zoomable(root) {
  // A library thumbnail whose file is gone reads as such instead of a broken-image mark.
  // 2026-11-13: only a confirmed-gone file marks the card expired (which makes it clearable);
  // a busy server (503: two media transfers per account) or a network hiccup is retried.
- root.addEventListener('error', event => {
+  root.addEventListener('error', event => {
   const img = event.target, src = img.matches?.('.history-thumbnail img') && img.getAttribute('src');
   if (!src || img.dataset.settling) return;
   img.dataset.settling = '1'; img.style.visibility = 'hidden';
   settleImage(src).then(verdict => {
    if (!img.isConnected) return;
    const reloads = Number(img.dataset.reloads) || 0;
-   if (verdict === 'ok' && reloads < 2) { img.dataset.reloads = reloads + 1; delete img.dataset.settling; img.style.visibility = ''; img.src = src; return; }
+   if (verdict === 'ok' && reloads < 4) { img.dataset.reloads = reloads + 1; delete img.dataset.settling; img.style.visibility = ''; img.src = src; return; }
    const card = img.closest('.history-card');
    if (verdict === 'gone' && card) card.dataset.expired = '1';
    img.replaceWith(verdict === 'gone' ? '图片已失效' : '图片暂时加载不出来');
@@ -136,20 +136,22 @@ function zoomable(root) {
 // Only 404/410 means gone. A 415 rejects the preview's format or dimensions, not the original;
 // show it as unavailable without repeated probes. Busy/auth/network errors are retried.
 const GONE_STATUSES = new Set([404, 410]);
-const RETRY_DELAYS = [1500, 3000, 6000, 10000, 15000];
+const RETRY_DELAYS = [1200, 2500, 4500, 8000, 12000, 18000, 25000];
 const settlingImages = new Map();
-let probeChain = Promise.resolve();
+const probeLanes = [Promise.resolve(), Promise.resolve()];
+let probeLaneAt = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms * (0.8 + Math.random() * 0.4)));
 function probeImage(src) {
- // One probe at a time, so probes do not compete for the same two media slots.
- const run = probeChain.then(async () => {
+ // Two probe lanes matching MediaOwnerSlots(limit=2), avoiding head-of-line stalling.
+ const idx = probeLaneAt++ & 1;
+ const run = probeLanes[idx].then(async () => {
   try {
    const response = await fetch(src, {credentials: 'same-origin', cache: 'no-store'});
    response.body?.cancel().catch(() => {});
    return response.ok ? 'ok' : GONE_STATUSES.has(response.status) ? 'gone' : response.status === 415 ? 'flaky' : 'retry';
   } catch { return 'retry'; }
  });
- probeChain = run.catch(() => {});
+ probeLanes[idx] = run.catch(() => {});
  return run;
 }
 function settleImage(src) {
@@ -567,7 +569,8 @@ function feed(root, body, {reuse, engineButton}) {
  const hero = box.querySelector('.acc-feed-hero');
  box.addEventListener('scroll', () => hero.classList.toggle('compact', box.scrollTop > 24), {passive: true});
 
- let jobs = [], source = remember('jt-feed-src') || 'all', timer = 0, loading = false, again = false;
+ let jobs = [], olderJobs = [], hasMore = false, loadingMore = false, source = remember('jt-feed-src') || 'all', timer = 0, loading = false, again = false;
+ const allJobs = () => { const seen = new Set(), out = []; for (const j of [...jobs, ...olderJobs]) { const k = String(j?.id || ''); if (k) { if (seen.has(k)) continue; seen.add(k); } out.push(j); } return out; };
  // Pictures the server confirmed gone (expired files), pictures that still fail after retries
  // (busy server or network; never clearable), and the shown records that can be cleared.
  const broken = new Set(), flaky = new Set(), reloaded = new Map(), cardSlide = new Map(), renderedCards = new Map();
@@ -595,17 +598,44 @@ function feed(root, body, {reuse, engineButton}) {
   if (loading) { again = true; return; }
   loading = true;
   try {
-   const response = await accountFetch('/api/jobs?scope=creator');
-   if (response.ok) { const data = await response.json(); jobs = Array.isArray(data) ? data : (data.jobs || data.items || []); }
+   const response = await accountFetch('/api/jobs?scope=creator&limit=60');
+   if (response.ok) {
+    const data = await response.json();
+    const list = Array.isArray(data) ? data : (data.jobs || data.items || []);
+    jobs = list;
+    const ids = new Set(list.map(j => String(j?.id || '')).filter(Boolean));
+    olderJobs = list.length ? olderJobs.filter(j => j?.id && !ids.has(String(j.id))) : [];
+    if (!olderJobs.length) hasMore = list.length >= 60;
+   }
   } catch {}
   loading = false;
   render();
   if (again) { again = false; load(); }
  }
+ async function loadMore() {
+  if (loadingMore || !hasMore) return;
+  const dated = allJobs().filter(j => j?.id && Number.isFinite(Number(j.created)));
+  if (!dated.length) { hasMore = false; return render(); }
+  dated.sort((a, b) => Number(a.created) - Number(b.created) || String(a.id).localeCompare(String(b.id)));
+  const oldest = dated[0];
+  loadingMore = true; render();
+  try {
+   const before = encodeURIComponent(JSON.stringify([Number(oldest.created), String(oldest.id)]));
+   const response = await accountFetch(`/api/jobs?scope=creator&limit=60&before=${before}`);
+   if (response.ok) {
+    const data = await response.json();
+    const more = Array.isArray(data) ? data : (data.jobs || data.items || []);
+    olderJobs = [...olderJobs, ...more];
+    hasMore = more.length >= 60;
+   }
+  } catch {}
+  loadingMore = false;
+  render();
+ }
  function schedule() {
   clearTimeout(timer);
   const state = busy();
-  if (Object.values(state).some(Boolean) || jobs.some(job => !FINISHED.has(String(job.status)) || hasRunningRefines(job))) timer = setTimeout(load, 3000);
+  if (Object.values(state).some(Boolean) || allJobs().some(job => !FINISHED.has(String(job.status)) || hasRunningRefines(job))) timer = setTimeout(load, 3000);
  }
  function shotCard(job, origImg, origIdx, inlineRefinedImg = null, inlineRefinedIdx = -1) {
   const ratio = job.width && job.height ? `aspect-ratio:${job.width}/${job.height}` : '';
@@ -672,7 +702,7 @@ function feed(root, body, {reuse, engineButton}) {
     + `<button type="button" class="acc-slide-nav acc-slide-next" data-slide="1" data-card-key="${esc(cardKey)}" title="切换下一个版本（原图 / 精修）" aria-label="切换下一个版本">›</button>`
    : '';
   const dlLabel = cur.isRefined ? '下载精修图' : '下载原文件';
-  return `<figure class="acc-shot" data-card-key="${esc(cardKey)}" data-open="${esc(cur.src)}" data-full="${esc(cur.full)}"${cur.beforeSrc ? ` data-before="${esc(cur.beforeSrc)}" data-before-full="${esc(cur.beforeFull)}"` : ''} data-job="${esc(cur.jobId)}" data-index="${cur.index}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(cur.label || '结果 ' + (origIdx + 1))}" src="${esc(cur.thumb)}">`
+  return `<figure class="acc-shot${ratio ? ' is-loading' : ''}"${ratio ? ` style="--r:${job.width}/${job.height}"` : ''} data-card-key="${esc(cardKey)}" data-open="${esc(cur.src)}" data-full="${esc(cur.full)}"${cur.beforeSrc ? ` data-before="${esc(cur.beforeSrc)}" data-before-full="${esc(cur.beforeFull)}"` : ''} data-job="${esc(cur.jobId)}" data-index="${cur.index}" tabindex="0"><img class="acc-art" loading="lazy" decoding="async" alt="${esc(cur.label || '结果 ' + (origIdx + 1))}" src="${esc(cur.thumb)}">`
    + statusPill + versionPill + navBtns
    + `<div class="acc-shot-bar"><a class="acc-shot-btn icon" href="${esc(cur.full)}" download title="${dlLabel}" aria-label="${dlLabel}">${icon('download')}</a>`
    + (job.id ? `<button type="button" class="acc-shot-btn icon" data-fav="${esc(cur.jobId)}" data-index="${cur.index}" title="收藏" aria-label="收藏">${icon('heart')}</button>`
@@ -685,11 +715,12 @@ function feed(root, body, {reuse, engineButton}) {
   const head = queuedPos > 0 ? `排队 · 第 ${queuedPos} 位` : (pct > 0 ? Math.round(pct) + '%' : '生成中');
   return `<div class="acc-shot pending${queuedPos > 0 ? ' queued' : ''}" style="${ratio}"><div class="acc-prog"><b>${head}</b><div class="acc-bar"><i style="width:${queuedPos > 0 ? 0 : Math.max(0, Math.min(100, pct || 0))}%"></i></div>${note ? `<small>${esc(note)}</small>` : ''}</div></div>`;
  }
- function group(job, engine, items, prompt, clearable = false) {
+ function group(job, engine, items, prompt, clearable = false, gkey = '') {
   const dims = job.width && job.height ? job.width + '×' + job.height : '';
   const variant = job.style_variant === 'style_only' ? ' · 仅画风' : '';
   const isQueued = job.status === 'queued' && job.creator_queued && job.id;
-  return `<section class="acc-group" data-job="${esc(job.id || '')}"><div class="acc-group-head"><time>${esc(clock(createdMs(job)) || '刚刚')}</time>`
+  const key = gkey || ('job:' + (job.id || engine));
+  return `<section class="acc-group" data-gkey="${esc(key)}" data-job="${esc(job.id || '')}"><div class="acc-group-head"><time>${esc(clock(createdMs(job)) || '刚刚')}</time>`
    + `<span class="acc-tag acc-tag-acc">${esc(styleName(job.style_id))}${variant}</span>${dims ? `<span class="acc-tag acc-mono">${dims}</span>` : ''}`
    + `<span class="acc-tag">${icon(ENGINE_ICON[engine])}${ENGINE_NAME[engine]}</span>${isQueued ? `<span class="acc-tag acc-refine-busy">排队 · 第 ${job.queue_position || 1} 位</span>` : ''}<span class="acc-grow"></span>`
    + (isQueued ? `<button type="button" class="acc-ghost acc-ghost-bad" data-cancel-queue="${esc(job.id)}" title="取消排队并退回额度">${icon('x')}取消排队</button>` : '')
@@ -698,16 +729,51 @@ function feed(root, body, {reuse, engineButton}) {
    + (clearable && job.id ? `<button type="button" class="acc-ghost acc-ghost-bad" data-dismiss="${esc(job.id)}" title="从结果流和作品库里清除这条记录">${icon('x')}清除</button>` : '')
    + `</div>${prompt ? `<p class="acc-group-prompt">${esc(prompt)}</p>` : ''}<div class="acc-grid">${items}</div></section>`;
  }
+ function makeEntry(markup) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = markup;
+  const node = tpl.content.firstElementChild;
+  if (node) node._accHtml = markup;
+  return node;
+ }
+ function reconcileGroups(entries) {
+  const byKey = new Map();
+  for (const child of [...groupsBox.children]) {
+   const key = child.dataset?.gkey;
+   if (key) byKey.set(key, child);
+   else child.remove();
+  }
+  const keep = new Set(entries.map(entry => entry.key));
+  for (const [key, node] of byKey) {
+   if (!keep.has(key)) { node.remove(); byKey.delete(key); }
+  }
+  let cursor = groupsBox.firstElementChild;
+  for (const entry of entries) {
+   const node = byKey.get(entry.key);
+   if (node && node._accHtml === entry.html) {
+    if (node !== cursor) groupsBox.insertBefore(node, cursor);
+    else cursor = cursor?.nextElementSibling || null;
+   } else {
+    const fresh = makeEntry(entry.html);
+    if (node) {
+     if (node === cursor) cursor = node.nextElementSibling;
+     node.remove();
+    }
+    groupsBox.insertBefore(fresh, cursor);
+    byKey.set(entry.key, fresh);
+   }
+  }
+ }
  function render() {
-  const state = busy();
+  const state = busy(), list = allJobs();
   // Attach prompts sent from this page to the first new job on that channel.
   for (const sent of [...pendingPrompts]) {
-   const match = jobs.filter(job => job.id && !prompts[job.id] && backendOf(job) === sent.engine && createdMs(job) >= sent.at).sort((a, b) => createdMs(a) - createdMs(b))[0];
+   const match = list.filter(job => job.id && !prompts[job.id] && backendOf(job) === sent.engine && createdMs(job) >= sent.at).sort((a, b) => createdMs(a) - createdMs(b))[0];
    if (match) { prompts[match.id] = sent.prompt; pendingPrompts.splice(pendingPrompts.indexOf(sent), 1); }
   }
   try { sessionStorage.setItem(promptKey, JSON.stringify(prompts)); } catch {}
-  const sorted = [...jobs].sort((a, b) => createdMs(b) - createdMs(a));
-  const parts = [];
+  const sorted = [...list].sort((a, b) => createdMs(b) - createdMs(a));
+  const entries = [];
   stale = [];
   renderedCards.clear();
   // A channel that is busy before its job shows up in history gets a placeholder batch.
@@ -717,8 +783,9 @@ function feed(root, body, {reuse, engineButton}) {
    const count = engine === 'api' ? 1 : Number($('genBatch').value) || 1;
    const ratio = engine === 'api' ? '' : `aspect-ratio:${$('genW').value}/${$('genH').value}`;
    const style = root.querySelector('#styleSwitch button.active')?.dataset.style;
-   parts.push(group({style_id: style, width: engine === 'api' ? 0 : $('genW').value, height: engine === 'api' ? 0 : $('genH').value}, engine,
-    Array.from({length: count}, () => pendingShot(ratio, 0, statusText(engine))).join(''), ''));
+   const gkey = '__pending:' + engine;
+   entries.push({key: gkey, html: group({style_id: style, width: engine === 'api' ? 0 : $('genW').value, height: engine === 'api' ? 0 : $('genH').value}, engine,
+    Array.from({length: count}, () => pendingShot(ratio, 0, statusText(engine))).join(''), '', false, gkey)});
   }
   for (const job of sorted) {
    const engine = backendOf(job);
@@ -753,10 +820,13 @@ function feed(root, body, {reuse, engineButton}) {
     }).join('');
    }
    if (clearable && job.id) stale.push(String(job.id));
-   parts.push(group(job, engine, items, prompts[job.id] || job.prompt_excerpt || '', clearable));
+   const gkey = 'job:' + (job.id || engine + ':' + entries.length);
+   entries.push({key: gkey, html: group(job, engine, items, prompts[job.id] || job.prompt_excerpt || '', clearable, gkey)});
   }
-  if (stale.length) parts.unshift(`<div class="acc-feed-tools">${icon('alert')}<span>有 ${stale.length} 条出错或图片已失效的记录</span><span class="acc-grow"></span><button type="button" class="acc-ghost acc-ghost-bad" data-dismiss-all>${icon('x')}全部清除</button></div>`);
-  html(groupsBox, parts.join('') || `<div class="acc-emptybox">${icon('image')}<h3>${source === 'all' ? '还没有作品' : '这个通道还没有作品'}</h3><p>${source === 'all' ? '在下方输入台选好画风和人物后生成，结果会出现在这里。' : `在下方输入台选择「${ENGINE_NAME[source]}」通道后生成，结果会出现在这里。`}</p></div>`);
+  if (stale.length) entries.unshift({key: '__tools', html: `<div class="acc-feed-tools" data-gkey="__tools">${icon('alert')}<span>有 ${stale.length} 条出错或图片已失效的记录</span><span class="acc-grow"></span><button type="button" class="acc-ghost acc-ghost-bad" data-dismiss-all>${icon('x')}全部清除</button></div>`});
+  if (hasMore) entries.push({key: '__more', html: `<div class="acc-more" data-gkey="__more"><button type="button" class="acc-ghost" data-load-more${loadingMore ? ' disabled' : ''}>${loadingMore ? '加载中…' : '加载更早记录（24 小时内）'}</button></div>`});
+  if (!entries.length) entries.push({key: '__empty', html: `<div class="acc-emptybox" data-gkey="__empty">${icon('image')}<h3>${source === 'all' ? '还没有作品' : '这个通道还没有作品'}</h3><p>${source === 'all' ? '在下方输入台选好画风和人物后生成，结果会出现在这里。' : `在下方输入台选择「${ENGINE_NAME[source]}」通道后生成，结果会出现在这里。`}</p></div>`});
+  reconcileGroups(entries);
   const queuedCount = sorted.reduce((n, job) => n + (String(job.status) === 'queued' ? 1 : 0) + (job.stocking_refines || []).filter(r => String(r.status || '') === 'queued').length, 0);
   const runningCount = sorted.reduce((n, job) => n + (!FINISHED.has(String(job.status)) && String(job.status) !== 'queued' ? 1 : 0) + (job.stocking_refines || []).filter(r => !FINISHED.has(String(r.status || '')) && String(r.status || '') !== 'queued').length, 0) || Object.values(state).filter(Boolean).length;
   const tag = document.getElementById('shellRun');
@@ -773,6 +843,7 @@ function feed(root, body, {reuse, engineButton}) {
   try {
    const cleared = await clearCreator({ids: ids.slice(0, 60)});
    jobs = jobs.filter(job => !cleared.includes(String(job.id)));
+   olderJobs = olderJobs.filter(job => !cleared.includes(String(job.id)));
    render();
    toast(cleared.length ? '已清除 ' + cleared.length + ' 条记录' : '这条记录还在生成中，结束后才能清除', !cleared.length);
    if (cleared.length) load();
@@ -781,24 +852,37 @@ function feed(root, body, {reuse, engineButton}) {
  }
  box.addEventListener('error', event => {
   const img = event.target, src = img.matches?.('img.acc-art') && img.getAttribute('src');
-  if (!src || broken.has(src) || flaky.has(src)) return;
-  img.style.visibility = 'hidden';
+  if (!src || img.dataset.settling || broken.has(src) || flaky.has(src)) return;
+  img.dataset.settling = '1'; img.style.visibility = 'hidden';
+  img.closest('.acc-shot')?.classList.add('is-loading');
   settleImage(src).then(verdict => {
    const reloads = (reloaded.get(src) || 0) + 1;
-   if (verdict === 'ok' && reloads <= 2) {
+   if (verdict === 'ok' && reloads <= 4) {
     reloaded.set(src, reloads);
-    for (const node of box.querySelectorAll('img.acc-art')) if (node.getAttribute('src') === src && node.style.visibility === 'hidden') { node.style.visibility = ''; node.src = src; }
+    for (const node of box.querySelectorAll('img.acc-art')) {
+     if (node.getAttribute('src') === src && node.style.visibility === 'hidden') {
+      delete node.dataset.settling; node.closest('.acc-shot')?.classList.remove('is-loading'); node.style.visibility = ''; node.src = src;
+     }
+    }
     return;
    }
+   delete img.dataset.settling; img.closest('.acc-shot')?.classList.remove('is-loading');
    (verdict === 'gone' ? broken : flaky).add(src);
    render();
   });
  }, true);
+ box.addEventListener('load', event => {
+  const img = event.target;
+  if (!img.matches?.('img.acc-art')) return;
+  delete img.dataset.settling; img.style.visibility = '';
+  img.closest('.acc-shot')?.classList.remove('is-loading');
+ }, true);
  addEventListener('jt:creator-cleared', () => load());
  addEventListener('jt:stocking-refined', () => { load(); settled(); });
  box.addEventListener('click', event => {
-  const target = event.target.closest('[data-cancel-queue],[data-slide],[data-reload],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
+  const target = event.target.closest('[data-cancel-queue],[data-slide],[data-reload],[data-load-more],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
+  if (target.dataset.loadMore !== undefined) return void loadMore();
   if (target.dataset.cancelQueue) {
    if (target.dataset.state === 'saving') return;
    target.dataset.state = 'saving';
@@ -818,7 +902,7 @@ function feed(root, body, {reuse, engineButton}) {
   if (target.dataset.reload) { flaky.delete(target.dataset.reload); reloaded.delete(target.dataset.reload); return void render(); }
   if (target.dataset.dismiss) return void dismiss([target.dataset.dismiss], target);
   if (target.dataset.dismissAll !== undefined) return void dismiss(stale, target);
-  const find = id => jobs.find(job => String(job.id) === id);
+  const find = id => allJobs().find(job => String(job.id) === id);
   // Full prompt: what this page sent, else the server's owner-only copy.
   const fullPrompt = async job => prompts[job.id] || (job.prompt_truncated === false ? job.prompt_excerpt || '' : await fetchPrompt(job.id).catch(() => job.prompt_excerpt || ''));
   if (target.dataset.reuse) { const job = find(target.dataset.reuse); if (job) fullPrompt(job).then(prompt => reuse(job, prompt)); }

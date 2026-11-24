@@ -81,6 +81,8 @@
 .acc-shot-btn[data-fav][data-state=saved] .acc-ic path{fill:currentColor}
 .acc-shot-tl{position:absolute;left:8px;top:8px}
 .acc-shot.pending,.acc-shot.failed{aspect-ratio:3/4;cursor:default;background:radial-gradient(ellipse at 50% 40%,rgba(255,150,70,.12),transparent 70%),#14110e}
+.acc-shot.is-loading{aspect-ratio:var(--r,3/4);background:radial-gradient(ellipse at 50% 40%,rgba(255,166,84,.1),transparent 70%),#16120f}
+.acc-more{display:flex;justify-content:center;padding:8px 0 24px}
 .acc-shot.failed{border-color:rgba(255,125,110,.3)}
 .acc-cmp-tr{position:absolute;top:8px;right:8px;pointer-events:none;background:rgba(20,17,14,.76)}
 .acc-refine-busy{background:rgba(255,180,92,.2);border-color:rgba(255,180,92,.45);color:#ffe4c4}

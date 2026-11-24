@@ -1448,9 +1448,9 @@ def remote_output_is_image(item):
 # One background download per preview now outlives the request; requests wait
 # briefly and answer 503 (the gallery retries) until the cache is filled.
 PREVIEW_SOURCE_TIMEOUT = 180
-PREVIEW_REQUEST_WAIT = 15
-PREVIEW_FETCH_LIMIT = 4
-PREVIEW_OWNER_PENDING_LIMIT = 8
+PREVIEW_REQUEST_WAIT = 10
+PREVIEW_FETCH_LIMIT = 8
+PREVIEW_OWNER_PENDING_LIMIT = 64
 _preview_fetch_lock = threading.Lock()
 _preview_fetches = {}
 _preview_fetch_slots = threading.BoundedSemaphore(PREVIEW_FETCH_LIMIT)
@@ -1467,7 +1467,25 @@ class _PreviewFetch:
 
 
 def _download_preview_source(item, max_bytes):
-    suffix = pathlib.PurePosixPath(str(item.get('file') or urllib.parse.urlsplit(item['url']).path)).suffix.lower()
+    url = str(item['url'] or '')
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or '').lower()
+    # RunningHub's Tencent COS bucket supports DataCI imageMogr2 resizing,
+    # turning ~6.6 MB raw PNGs into ~300 KB JPEGs so burst previews do not
+    # hit cross-border TCP congestion timeouts while leaving originals intact.
+    if host.endswith('.myqcloud.com') and '.cos.' in host and 'imageMogr2/' not in (parsed.query or ''):
+        ci_url = url + ('&' if parsed.query else '?') + 'imageMogr2/thumbnail/1536x1536>/format/jpg/quality/88'
+        ci_fd, ci_name = tempfile.mkstemp(prefix='source-ci-', suffix='.jpg', dir=_result_image_cache.root)
+        os.close(ci_fd)
+        source_ci = pathlib.Path(ci_name)
+        try:
+            download_media(ci_url, source_ci, timeout=min(45, PREVIEW_SOURCE_TIMEOUT), max_bytes=max_bytes)
+            return source_ci.read_bytes()
+        except Exception:
+            pass
+        finally:
+            source_ci.unlink(missing_ok=True)
+    suffix = pathlib.PurePosixPath(str(item.get('file') or parsed.path)).suffix.lower()
     suffix = suffix if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif'} else '.png'
     descriptor, name = tempfile.mkstemp(prefix='source-', suffix=suffix, dir=_result_image_cache.root)
     os.close(descriptor)
@@ -5635,7 +5653,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 # 2026-11-11: the creator's library pages through its history like the other two.
                 if scope in ('video', 'realism') or (scope == 'creator' and (query.get('limit') or query.get('before'))):
                     try:
-                        limit = max(1, min(30, int((query.get('limit') or ['12'])[0])))
+                        max_limit = 120 if scope == 'creator' else 30
+                        limit = max(1, min(max_limit, int((query.get('limit') or ['12'])[0])))
                         if query.get('before'):
                             value = json.loads(query['before'][0])
                             before = (float(value[0]), str(value[1]))
