@@ -141,14 +141,16 @@
 
 /* Launch: the chosen engine's button is the fire button and reads 生成; another engine shows only while it runs. */
 .acc-creator:not([data-acc-engine=cloud]) #genCloudBtn:not(.is-loading),
+.acc-creator:not([data-acc-engine=gpu]) #genGpuBtn:not(.is-loading),
 .acc-creator:not([data-acc-engine=local]) #genLocalBtn:not(.is-loading),
 .acc-creator:not([data-acc-engine=api]) #genApiBtn:not([aria-busy=true]),
 .acc-creator:not([data-acc-engine=api]) #apiDrawerOpen{display:none}
 .acc-creator .acc-launch .liquid-label{font-size:0;gap:6px}
 .acc-creator .acc-launch .liquid-label::before{font-size:15px;content:"云端"}
+.acc-creator .acc-launch #genGpuBtn .liquid-label::before{content:"云实例"}
 .acc-creator .acc-launch #genLocalBtn .liquid-label::before{content:"本地"}
-.acc-creator[data-acc-engine=cloud] #genCloudBtn .liquid-label::before,.acc-creator[data-acc-engine=local] #genLocalBtn .liquid-label::before{content:"生成 ↑"}
-.acc-creator[data-acc-engine=local] #genLocalBtn:not(.is-loading),.acc-creator[data-acc-engine=api] #genApiBtn:not(:disabled):not([aria-busy=true]){background:var(--fire);color:#1c0e05;border-color:transparent;box-shadow:0 0 0 1px rgba(255,220,180,.4) inset,0 8px 30px rgba(255,120,40,.3);font-weight:600}
+.acc-creator[data-acc-engine=cloud] #genCloudBtn .liquid-label::before,.acc-creator[data-acc-engine=gpu] #genGpuBtn .liquid-label::before,.acc-creator[data-acc-engine=local] #genLocalBtn .liquid-label::before{content:"生成 ↑"}
+.acc-creator[data-acc-engine=gpu] #genGpuBtn:not(.is-loading),.acc-creator[data-acc-engine=local] #genLocalBtn:not(.is-loading),.acc-creator[data-acc-engine=api] #genApiBtn:not(:disabled):not([aria-busy=true]){background:var(--fire);color:#1c0e05;border-color:transparent;box-shadow:0 0 0 1px rgba(255,220,180,.4) inset,0 8px 30px rgba(255,120,40,.3);font-weight:600}
 .acc-creator .acc-launch #apiDrawerOpen{width:auto;flex:none;height:44px;padding:0 14px;border-radius:22px;font-size:12px}
 .acc .api-popover{position:fixed;z-index:20;inset:auto max(16px,calc((100vw - var(--side-w,0px))/2 - 470px)) calc(var(--acc-dock,150px) + var(--side-h,0px) + 34px) auto;width:min(360px,calc(100vw - 24px));max-height:min(64vh,560px)!important;border-radius:20px}
 .acc #apiActionError{margin:6px 0 0}

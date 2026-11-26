@@ -1,0 +1,171 @@
+import http.client
+import http.server
+import importlib.util
+import io
+import json
+import threading
+from pathlib import Path
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_server():
+    spec = importlib.util.spec_from_file_location("gpu_backend_test_server", ROOT / "server.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_original_styles_picker_no_zero_value_bug():
+    layout = (ROOT / "frontend" / "accretion-layout.js").read_text(encoding="utf-8")
+    assert "option.value === '0'" not in layout
+    assert "noneVal" in layout
+    assert "field.noneVal !== null" in layout
+    assert "entry.noneVal !== null" in layout
+    assert "if (field && field.noneVal !== null) choose(field, field.noneVal);" in layout
+
+
+def test_normalize_gpu_api_paths():
+    m = _load_server()
+    api = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "Anima\\anima-base-v1.0.safetensors"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "Anima\\qwen_3_06b_base.safetensors"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": "Anima\\qwen_image_vae.safetensors"}},
+    }
+    norm = m._normalize_gpu_api(api)
+    assert norm["1"]["inputs"]["unet_name"] == "Anima/anima-base-v1.0.safetensors"
+    assert norm["2"]["inputs"]["clip_name"] == "Anima/qwen_3_06b_base.safetensors"
+    assert norm["3"]["inputs"]["vae_name"] == "qwen_image_vae.safetensors"
+
+
+def test_gpu_backend_submit_and_health(tmp_path, monkeypatch):
+    m = _load_server()
+    monkeypatch.setattr(m, "_jobs", {})
+    monkeypatch.setattr(m, "save_jobs", lambda: None)
+    monkeypatch.setattr(m, "run_job", lambda job: None)
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cookie = "jt_session=" + m._encode_session_cookie("gpu-backend-test-session-123456")
+
+    def req(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        headers = {"Cookie": cookie}
+        raw = b""
+        if body is not None:
+            raw = json.dumps(body).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+            headers["Content-Length"] = str(len(raw))
+        conn.request(method, path, raw if body is not None else None, headers)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    try:
+        # Unconfigured GPU_COMFY_URL -> 503
+        st, data = req("POST", "/api/generate", {
+            "workflow": "anima02",
+            "prompt": "1girl, solo",
+            "width": 768,
+            "height": 1024,
+            "batch": 1,
+            "style_id": "original_sketch",
+            "mode": "original",
+            "generation_backend": "gpu",
+            "client_request_id": "gpu-unconfigured-1",
+        })
+        assert st == 503
+
+        monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:18198")
+        st, data = req("POST", "/api/generate", {
+            "workflow": "anima02",
+            "prompt": "1girl, solo",
+            "width": 768,
+            "height": 1024,
+            "batch": 1,
+            "style_id": "original_graphic",
+            "mode": "original",
+            "generation_backend": "gpu",
+            "client_request_id": "gpu-configured-1",
+        })
+        assert st == 200, data
+        job = m._jobs[data["job_id"]]
+        assert job["generation_backend"] == "gpu"
+        assert job["style_id"] == "original_graphic"
+        assert job["loras"] == {"LORA1": "02_style2_step900.safetensors", "LORA2": "02_style2_step900.safetensors"}
+
+        st, health = req("GET", "/api/health")
+        assert st == 200
+        assert "gpu_comfy_ok" in health
+        assert health["gpu_busy"] is True
+
+        job["status"] = "done"
+        st, health = req("GET", "/api/health")
+        assert st == 200
+        assert health["gpu_busy"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_gpu_local_run_image_uses_gpu_url_and_pure_loras(tmp_path, monkeypatch):
+    m = _load_server()
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+    monkeypatch.setattr(m, "COMFY_URL", "http://127.0.0.1:18188")
+
+    captured = {}
+
+    def fake_submit(payload, comfy_url=None):
+        captured["payload"] = payload
+        captured["submit_url"] = comfy_url
+        return "pid-gpu-1"
+
+    def fake_wait(job, pid, stage_index, stage_total, timeout=1800, comfy_url=None):
+        captured["wait_url"] = comfy_url
+        return [{"filename": "gpu_00001_.png", "subfolder": "", "type": "output"}]
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (200, 210, 220)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    def fake_preview(im, dest, comfy_url=None):
+        captured["preview_url"] = comfy_url
+        p = Path(dest)
+        p.write_bytes(png_bytes)
+        return p
+
+    monkeypatch.setattr(m, "submit_job", fake_submit)
+    monkeypatch.setattr(m, "_wait_progress", fake_wait)
+    monkeypatch.setattr(m, "fetch_preview_and_save", fake_preview)
+
+    job = {
+        "id": "jobgpu123",
+        "workflow": "anima02",
+        "generation_backend": "gpu",
+        "prompt": "1girl, solo",
+        "negative_prompt": "lowres",
+        "width": 768,
+        "height": 1024,
+        "batch": 1,
+        "hd": 0,
+        "seed": 42,
+        "trigger": "jt_style1_v1",
+        "loras": {"LORA1": "01_style1_step900.safetensors", "LORA2": "01_style1_step900.safetensors"},
+        "lora_strengths": {"LORA1": 0.7, "LORA2": 0.6},
+        "prompt_ids": [],
+    }
+    imgs = m.local_run_image(job, tmp_path, m.WORKFLOWS["anima02"])
+    assert len(imgs) == 1
+    assert captured["submit_url"] == "http://127.0.0.1:28198"
+    assert captured["wait_url"] == "http://127.0.0.1:28198"
+    assert captured["preview_url"] == "http://127.0.0.1:28198"
+    prompt_graph = captured["payload"]["prompt"]
+    assert prompt_graph["1"]["inputs"]["unet_name"] == "Anima/anima-base-v1.0.safetensors"
+    assert prompt_graph["2"]["inputs"]["clip_name"] == "Anima/qwen_3_06b_base.safetensors"
+    assert prompt_graph["3"]["inputs"]["vae_name"] == "qwen_image_vae.safetensors"
+    assert prompt_graph["70"]["inputs"]["lora_name"] == "01_style1_step900.safetensors"
+    assert prompt_graph["71"]["inputs"]["lora_name"] == "01_style1_step900.safetensors"

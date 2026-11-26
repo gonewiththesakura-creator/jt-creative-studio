@@ -6,14 +6,14 @@ MAIN=(ROOT/"static"/"promptgen.html").read_text(encoding="utf8")
 
 TPL=(ROOT/"templates"/"anima02_notrans.json").read_text(encoding="utf8")
 checks={
- "main has cloud local and api buttons":all(x in MAIN for x in ['id="genCloudBtn"','id="genLocalBtn"','id="genApiBtn"',"generate('cloud')","generate('local')","generate('api')"]),
- "original styles share two buttons":all(x in MAIN for x in ['data-style="original_sketch"','data-style="original_graphic"','id="genCloudBtn"','id="genLocalBtn"']),
+ "main has cloud gpu local and api buttons":all(x in MAIN for x in ['id="genCloudBtn"','id="genGpuBtn"','id="genLocalBtn"','id="genApiBtn"',"generate('cloud')","generate('gpu')","generate('local')","generate('api')"]),
+ "original styles share buttons":all(x in MAIN for x in ['data-style="original_sketch"','data-style="original_graphic"','id="genCloudBtn"','id="genGpuBtn"','id="genLocalBtn"']),
  "button colors":'--liquid-color:#536cff' in MAIN and '--liquid-color:#3c9b82' in MAIN,
  "browser requests backend":'generation_backend:backend' in MAIN,
- "separate status and result panes":all(x in MAIN for x in ['data-result-panel="cloud"','data-result-panel="local"','云端结果','本地结果']),
- "parallel frontend state":"{cloud:false,local:false,api:false}" in MAIN and "['cloud','local','api'].map(resumeActiveJob)" in MAIN,
+ "separate status and result panes":all(x in MAIN for x in ['data-result-panel="cloud"','data-result-panel="gpu"','data-result-panel="local"','云端结果','云实例结果','本地结果']),
+ "parallel frontend state":"{cloud:false,local:false,gpu:false,api:false}" in MAIN and "['cloud','local','gpu','api'].map(resumeActiveJob)" in MAIN,
  "history shows backend":'generation_backend' in MAIN and 'backendUi' in MAIN,
- "server validates backend":'generation_backend not in ("cloud", "local", "api")' in SERVER and 'unknown generation_backend' in SERVER,
+ "server validates backend":'generation_backend not in ("cloud", "local", "gpu", "api")' in SERVER and 'unknown generation_backend' in SERVER,
  "server stores backend":'"generation_backend": generation_backend' in SERVER,
  "server exposes backend":'"generation_backend"' in SERVER,
  "favorite stores backend":'"generation_backend": job.get("generation_backend", "cloud")' in SERVER,

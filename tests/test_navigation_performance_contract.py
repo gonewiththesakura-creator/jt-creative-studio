@@ -13,7 +13,9 @@ ROUTES="['/','/realism','/video']"
 # re-login fix and the 图片编辑 nav label. Users reach "/" through the App Shell, budgeted separately below.
 # 2026-11-11: the creator library (owner request: finish the Studio v2 gaps) shows picture cards, pages through
 # older records and opens a batch in place; the page measures 454,054 bytes. Budget 452,000 -> 455,000.
-CREATOR_BUDGET=455_000
+# 2026-11-26: add cloud GPU instance ('gpu') channel button and original style picker fix;
+# promptgen.html measures ~455.6 KB and creator route gzip ~42.1 KB. Budget 455,000 -> 457,000 / 42,000 -> 42,500.
+CREATOR_BUDGET=457_000
 # What "/" actually downloads for the creator route (module, markup, css), gzip as served. 29,728 on 2026-10-20.
 # 2026-10-22: the accretion command dock (frontend/styles/accretion.css) replaces the two-column layout in shell
 # pages; with legacy-only theme rules dropped and comments stripped the route measures 33,532. Budget 32,000 -> 34,000.
@@ -25,7 +27,7 @@ CREATOR_BUDGET=455_000
 # 40,791. Budget 40,500 -> 41,500.
 # 2026-11-20: owner approved (~0.5 KB) a drag-to-compare 原图/精修 picture for stocking-refined creator results;
 # its shared stylesheet rules bring the route to 41,638. Budget 41,500 -> 42,000.
-SHELL_CREATOR_GZIP_BUDGET=42_000
+SHELL_CREATOR_GZIP_BUDGET=42_500
 MANIFEST=json.loads((ROOT/"static"/"app-manifest.json").read_text(encoding="utf8"))
 SHELL_CREATOR_GZIP=sum(len(gzip.compress((ROOT/path.lstrip('/')).read_bytes().replace(b'\r\n',b'\n'),6,mtime=0))
                        for path in MANIFEST['pages']['/'].values() if path.startswith('/static/'))
@@ -43,7 +45,7 @@ checks={
  "no legacy realcomic prefetch":all('/realcomic' not in page.split('CREATOR_ROUTES',1)[-1].split(';',1)[0] for page in PAGES),
  "active job persisted by backend":all(x in PAGES[0] for x in ['sessionStorage','activeJobKey','generation_backend']),
  "resume polls without resubmit":'resumeActiveJobs' in PAGES[0] and "'/api/job/'" in PAGES[0] and 'submitGenerateResilient' in PAGES[0],
- "cloud local api resume concurrently":"Promise.all(['cloud','local','api'].map(resumeActiveJob))" in PAGES[0],
+ "cloud local gpu api resume concurrently":"Promise.all(['cloud','local','gpu','api'].map(resumeActiveJob))" in PAGES[0],
  "completed recovery restores result":'resumeActiveJobs' in PAGES[0] and 'addResult(j' in PAGES[0],
  "creator pages show RH coin cost":all(x in PAGES[0] for x in ['RH币：','j.rh_coins']),
  "home history server scoped":"/api/jobs?scope=creator" in PAGES[0],

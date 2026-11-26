@@ -22,20 +22,22 @@ def test_creator_exposes_three_generation_channels_and_three_result_panes():
     for path in FILES:
         text = path.read_text(encoding="utf8")
         assert 'id="genCloudBtn"' in text
+        assert 'id="genGpuBtn"' in text
         assert 'id="genLocalBtn"' in text
         assert 'id="genApiBtn"' in text
         assert 'id="apiDrawerOpen"' in text
         assert 'id="apiDrawer"' in text
         assert 'id="apiDrawerClose"' in text
         assert "generate('cloud')" in text
+        assert "generate('gpu')" in text
         assert "generate('local')" in text
         assert "generate('api')" in text
         assert 'data-result-tab="api"' in text
         assert 'data-result-panel="api"' in text
         assert 'id="genApiStatus"' in text
         assert 'id="genApiResult"' in text
-        assert "{cloud:false,local:false,api:false}" in text
-        assert "['cloud','local','api'].map(resumeActiveJob)" in text
+        assert "{cloud:false,local:false,gpu:false,api:false}" in text
+        assert "['cloud','local','gpu','api'].map(resumeActiveJob)" in text
 
 
 def test_creator_api_channel_has_only_trusted_image_options():

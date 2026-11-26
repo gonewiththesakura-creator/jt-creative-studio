@@ -35,7 +35,7 @@ const PATHS = {
 };
 const icon = name => `<svg class="acc-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
 const RATIOS = [['1:1',1024,1024],['3:4',896,1184],['2:3',832,1248],['9:16',768,1360],['16:9',1360,768]];
-const ENGINES = [['cloud','云端','ComfyUI 云端工作站，适合批量出图','cloud'],['local','本地','本机 ComfyUI，不占云端排队','cpu'],['api','API','GPT Image，每次 1 张','api']];
+const ENGINES = [['cloud','云端','ComfyUI 云端工作站，适合批量出图','cloud'],['gpu','云实例','云 GPU 实例（RTX 4090），免排队出图','bolt'],['local','本地','本机 ComfyUI，不占云端排队','cpu'],['api','API','GPT Image，每次 1 张','api']];
 const ENGINE_NAME = Object.fromEntries(ENGINES.map(([key, name]) => [key, name]));
 const ENGINE_ICON = Object.fromEntries(ENGINES.map(([key,,, ic]) => [key, ic]));
 const FINISHED = new Set(['done', 'completed', 'success', 'error', 'failed', 'cancelled', 'canceled']);
@@ -95,7 +95,7 @@ function iconButton(name, label, onclick) {
 }
 // The page draws one preview per style; style cards reuse the shipped preview thumbnails.
 const styleThumb = id => `/static/previews/style-${String(id).replace(/_/g, '-')}.thumb.webp`;
-const backendOf = job => { const value = String(job.generation_backend || '').toLowerCase(); return value.includes('api') ? 'api' : value.includes('local') ? 'local' : 'cloud'; };
+const backendOf = job => { const value = String(job.generation_backend || '').toLowerCase(); return value.includes('api') ? 'api' : value.includes('gpu') ? 'gpu' : value.includes('local') ? 'local' : 'cloud'; };
 const createdMs = job => { const value = Number(job.created) || 0; return value > 1e12 ? value : value * 1000; };
 function clock(ms) {
  if (!ms) return '';
@@ -245,25 +245,27 @@ function creator(root, body) {
  $('drawers').before(person);
  const search = person.querySelector('input');
  let section = 0, fieldIndex = -1, filter = '';
- const isNone = option => option.value === '0' || option.value === '' || /^无（/.test(option.textContent.trim());
+ const isNone = option => option.value === '' || /^(?:无（|无诱惑姿势$)/.test(option.textContent.trim());
  function sections() {
   return [...root.querySelectorAll('#drawers > .drawer')].map(drawer => ({
    name: drawer.querySelector('.drawer-head span')?.textContent.trim() || '',
    items: [...drawer.querySelectorAll('.item')].map(item => {
     const select = item.querySelector('select.picker');
     if (!select) return null;
+    const noneOpt = [...select.options].find(isNone);
+    const noneVal = noneOpt ? noneOpt.value : null;
     const chosen = [...select.selectedOptions].filter(option => !isNone(option));
-    return {item, select, name: item.querySelector('.item-name')?.textContent.trim() || select.getAttribute('aria-label') || '',
+    return {item, select, noneVal, name: item.querySelector('.item-name')?.textContent.trim() || select.getAttribute('aria-label') || '',
      chosen, value: chosen.map(option => option.textContent.trim()).join('、'),
      locked: /🔒/.test(item.querySelector('.lock')?.textContent || ''), off: select.disabled || item.hidden};
    }).filter(entry => entry && !entry.off),
   })).filter(group => group.items.length);
  }
  function choose(field, value) {
-  const {select} = field;
+  const {select, noneVal} = field;
   if (!select.multiple) { fire(select, value); return; }
   const options = [...select.options];
-  if (value === '0' || value === '') options.forEach(option => { option.selected = isNone(option); });
+  if (value === noneVal || value === '') options.forEach(option => { option.selected = isNone(option); });
   else {
    const target = options.find(option => option.value === value);
    if (target) target.selected = !target.selected;
@@ -290,7 +292,8 @@ function creator(root, body) {
   attr(search, 'placeholder', `搜索「${field.name}」，共 ${options.length} 项`);
   const needle = filter.trim().toLowerCase();
   const box = person.querySelector('.acc-p-opts'), top = box.scrollTop;
-  html(box, `<button type="button" class="acc-p-opt${field.chosen.length ? '' : ' on'}" data-opt="0">不添加</button>`
+  const noneBtn = field.noneVal !== null ? `<button type="button" class="acc-p-opt${field.chosen.length ? '' : ' on'}" data-opt="${esc(field.noneVal)}">不添加</button>` : '';
+  html(box, noneBtn
    + options.filter(option => !needle || option.textContent.toLowerCase().includes(needle))
      .map(option => `<button type="button" class="acc-p-opt${option.selected ? ' on' : ''}" data-opt="${esc(option.value)}">${esc(option.textContent.trim())}</button>`).join(''));
   box.scrollTop = top;
@@ -366,7 +369,7 @@ function creator(root, body) {
   if (!button) return;
   const [s, i] = button.dataset.clear.split(':').map(Number);
   const field = sections()[s]?.items[i];
-  if (field) choose(field, '0');
+  if (field && field.noneVal !== null) choose(field, field.noneVal);
  });
  // Composer foot: style, person, size, count, channel, params, then launch.
  const chips = el('div', 'acc-chips');
@@ -404,7 +407,7 @@ function creator(root, body) {
  scroll.append(engineBox);
  const saved = remember('jt-accretion-engine');
  body.dataset.accEngine = ENGINES.some(([key]) => key === saved) ? saved : 'cloud';
- for (const [id, name] of [['genCloudBtn','云端'],['genLocalBtn','本地']]) $(id).setAttribute('aria-label', '生成 · ' + name);
+ for (const [id, name] of [['genCloudBtn','云端'],['genGpuBtn','云实例'],['genLocalBtn','本地']]) $(id)?.setAttribute('aria-label', '生成 · ' + name);
 
  const controls = dock(root, pane, {onChange: group => { if (group === 'style') loadStyleArt(); if (group === 'person') renderPerson(); }});
  measure(body, pane);
@@ -452,14 +455,14 @@ function creator(root, body) {
   const paramNote = api ? (quality && quality.value && quality.value !== 'auto' ? quality.value : '') : (hd && hd.value !== '0' ? (hd.selectedOptions[0]?.textContent.split(' ')[0] || '') : '');
   text(paramsChip.querySelector('.acc-params-text'), paramNote);
   text(meta, api ? '每次 1 张' : '本次 ' + count + ' 张');
-  const line = $({cloud:'genCloudStatus', local:'genLocalStatus', api:'genApiStatus'}[engine])?.textContent.trim() || '';
+  const line = $({cloud:'genCloudStatus', gpu:'genGpuStatus', local:'genLocalStatus', api:'genApiStatus'}[engine])?.textContent.trim() || '';
   text(status, line);
   attr(status, 'data-bad', String(/^✗|失败|错误/.test(line)));
   // Tokens: the style, then every chosen option; manual mode shows the prompt box instead.
   const manual = root.querySelector('input[name=promptModeRadio]:checked')?.value === 'manual';
   body.dataset.accManual = manual ? '1' : '';
   html(tokens, `<span class="acc-token acc-tk-style"><span>画风</span><b>${esc(styleName)}</b></span>`
-   + chosen.map(entry => `<span class="acc-token"><span>${esc(entry.name)}</span><b title="${esc(entry.value)}">${esc(entry.value)}</b><button type="button" data-clear="${entry.key}" title="移除" aria-label="移除 ${esc(entry.name)}">${icon('x')}</button></span>`).join('')
+   + chosen.map(entry => `<span class="acc-token"><span>${esc(entry.name)}</span><b title="${esc(entry.value)}">${esc(entry.value)}</b>${entry.noneVal !== null ? `<button type="button" data-clear="${entry.key}" title="移除" aria-label="移除 ${esc(entry.name)}">${icon('x')}</button>` : ''}</span>`).join('')
    + (chosen.length ? '' : '<span class="acc-token-hint">从「人物」里挑选项，提示词会按选项自动组合</span>'));
   if (pane.dataset.accOpen === 'person') renderPerson(groups);
  }
@@ -470,7 +473,7 @@ function creator(root, body) {
  new MutationObserver(() => requestAnimationFrame(refresh)).observe($('drawers'), {childList:true, subtree:true});
  new MutationObserver(refresh).observe(root.querySelector('.preview-stage'), {subtree:true, attributes:true, attributeFilter:['src']});
  const statusWatch = new MutationObserver(refresh);
- for (const id of ['genCloudStatus', 'genLocalStatus', 'genApiStatus']) if ($(id)) statusWatch.observe($(id), {childList:true, characterData:true, subtree:true});
+ for (const id of ['genCloudStatus', 'genGpuStatus', 'genLocalStatus', 'genApiStatus']) if ($(id)) statusWatch.observe($(id), {childList:true, characterData:true, subtree:true});
  refresh();
  loadStyleShow();
  feed(root, body, {reuse, engineButton});
@@ -494,7 +497,7 @@ function creator(root, body) {
   libraryHead.insertBefore(clear, libraryHead.querySelector('.close'));
  }
 
- function engineButton(engine) { return $(engine === 'api' ? 'genApiBtn' : engine === 'local' ? 'genLocalBtn' : 'genCloudBtn'); }
+ function engineButton(engine) { return $(engine === 'api' ? 'genApiBtn' : engine === 'gpu' ? 'genGpuBtn' : engine === 'local' ? 'genLocalBtn' : 'genCloudBtn'); }
  // Reuse a past batch's parameters through the same controls a person would use.
  function reuse(job, prompt) {
   const click = selector => { const button = root.querySelector(selector); if (button && !button.classList.contains('active')) button.click(); };
@@ -587,15 +590,15 @@ function feed(root, body, {reuse, engineButton}) {
  let prompts = {}; try { prompts = JSON.parse(sessionStorage.getItem(promptKey) || '{}') || {}; } catch { prompts = {}; }
  const pendingPrompts = [];
  root.querySelector('.creation-footer').addEventListener('click', event => {
-  const button = event.target.closest('#genCloudBtn,#genLocalBtn,#genApiBtn');
+  const button = event.target.closest('#genCloudBtn,#genGpuBtn,#genLocalBtn,#genApiBtn');
   if (!button || button.disabled || button.classList.contains('is-loading') || button.getAttribute('aria-busy') === 'true') return;
   const manual = root.querySelector('input[name=promptModeRadio]:checked')?.value === 'manual';
   const prompt = (manual ? $('manualPositive').value : $('promptText').value).trim();
-  if (prompt) pendingPrompts.push({engine: button.id === 'genApiBtn' ? 'api' : button.id === 'genLocalBtn' ? 'local' : 'cloud', prompt, at: Date.now() - 10000});
+  if (prompt) pendingPrompts.push({engine: button.id === 'genApiBtn' ? 'api' : button.id === 'genGpuBtn' ? 'gpu' : button.id === 'genLocalBtn' ? 'local' : 'cloud', prompt, at: Date.now() - 10000});
  }, true);
- const busy = () => ({cloud: $('genCloudBtn').classList.contains('is-loading'), local: $('genLocalBtn').classList.contains('is-loading'), api: $('genApiBtn').getAttribute('aria-busy') === 'true'});
+ const busy = () => ({cloud: $('genCloudBtn').classList.contains('is-loading'), gpu: !!$('genGpuBtn')?.classList.contains('is-loading'), local: $('genLocalBtn').classList.contains('is-loading'), api: $('genApiBtn').getAttribute('aria-busy') === 'true'});
  const styleName = id => root.querySelector(`#styleSwitch [data-style="${CSS.escape(String(id || ''))}"] .acc-style-name`)?.textContent.trim() || id || '画风';
- const statusText = engine => $({cloud:'genCloudStatus', local:'genLocalStatus', api:'genApiStatus'}[engine])?.textContent.trim() || '';
+ const statusText = engine => $({cloud:'genCloudStatus', gpu:'genGpuStatus', local:'genLocalStatus', api:'genApiStatus'}[engine])?.textContent.trim() || '';
 
  async function load() {
   if (loading) { again = true; return; }
@@ -781,7 +784,7 @@ function feed(root, body, {reuse, engineButton}) {
   stale = [];
   renderedCards.clear();
   // A channel that is busy before its job shows up in history gets a placeholder batch.
-  for (const engine of ['cloud', 'local', 'api']) {
+  for (const engine of ['cloud', 'gpu', 'local', 'api']) {
    if (!state[engine] || sorted.some(job => backendOf(job) === engine && !FINISHED.has(String(job.status)))) continue;
    if (source !== 'all' && source !== engine) continue;
    const count = engine === 'api' ? 1 : Number($('genBatch').value) || 1;
@@ -961,9 +964,9 @@ function feed(root, body, {reuse, engineButton}) {
  // Reload when a channel finishes or starts, and when the page shows again.
  let last = JSON.stringify(busy());
  const watch = new MutationObserver(() => { const now = JSON.stringify(busy()); if (now !== last) { last = now; load(); settled(); } });
- for (const id of ['genCloudBtn', 'genLocalBtn', 'genApiBtn']) watch.observe($(id), {attributes:true, attributeFilter:['class', 'aria-busy']});
+ for (const id of ['genCloudBtn', 'genGpuBtn', 'genLocalBtn', 'genApiBtn']) if ($(id)) watch.observe($(id), {attributes:true, attributeFilter:['class', 'aria-busy']});
  const results = new MutationObserver(() => load());
- for (const id of ['genCloudResult', 'genLocalResult', 'genApiResult']) if ($(id)) results.observe($(id), {childList:true});
+ for (const id of ['genCloudResult', 'genGpuResult', 'genLocalResult', 'genApiResult']) if ($(id)) results.observe($(id), {childList:true});
  addEventListener('jt:route', event => {
   if (event.detail.path !== '/') { clearTimeout(timer); return; }
   for (const node of box.querySelectorAll('img.acc-art')) {
@@ -1117,7 +1120,7 @@ function mirrorQuota() {
  render();
 }
 // Creator title row: channel filter for the result stream and a running-task tag.
-const SOURCES = [['all','全部'],['cloud','云端'],['local','本地'],['api','API']];
+const SOURCES = [['all','全部'],['cloud','云端'],['gpu','云实例'],['local','本地'],['api','API']];
 function shellTools() {
  const top = document.querySelector('body > .app-shell > .shell-top');
  if (!top || document.getElementById('shellSrc')) return;

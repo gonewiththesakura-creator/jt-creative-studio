@@ -24,6 +24,7 @@ _video_upload_staging = UploadStaging()
 
 BASE = pathlib.Path(__file__).resolve().parent
 COMFY_URL = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
+GPU_COMFY_URL = os.environ.get("GPU_COMFY_URL", "").rstrip("/")
 CONTROL_URL = os.environ.get("CONTROL_URL", "http://127.0.0.1:8198").rstrip("/")
 BIND_HOST = os.environ.get("PANEL_BIND", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PANEL_PORT", "8189"))
@@ -261,6 +262,28 @@ def local_lora_name(name):
     return "Anima_JT\\" + pathlib.PurePath(str(name)).name
 
 
+def _comfy_url_for(target):
+    backend = target.get("generation_backend") if isinstance(target, dict) else target
+    return GPU_COMFY_URL if backend == "gpu" else COMFY_URL
+
+
+def _normalize_gpu_api(api):
+    """Normalize Windows template paths to Linux ComfyUI paths on the GPU instance."""
+    for node in (api or {}).values():
+        ctype = node.get("class_type")
+        inputs = node.get("inputs") or {}
+        if ctype == "UNETLoader" and isinstance(inputs.get("unet_name"), str):
+            inputs["unet_name"] = inputs["unet_name"].replace("\\", "/")
+        elif ctype == "CLIPLoader" and isinstance(inputs.get("clip_name"), str):
+            inputs["clip_name"] = inputs["clip_name"].replace("\\", "/")
+        elif ctype == "VAELoader" and isinstance(inputs.get("vae_name"), str):
+            vae = inputs["vae_name"].replace("\\", "/")
+            if vae.startswith("Anima/"):
+                vae = pathlib.PurePosixPath(vae).name
+            inputs["vae_name"] = vae
+    return api
+
+
 def resolve_style_preset(style_id, style_variant=None):
     """Resolve a trusted style mapping without accepting client LoRA data."""
     preset = STYLE_PRESETS.get(style_id)
@@ -295,7 +318,7 @@ RETIRED_SEQUENCE_MODES = {"sketch3", "sketch4"}
 # backend serial, but allow one RunningHub job and one local-ComfyUI job to run
 # at the same time. Video jobs are async cloud tasks and may run concurrently.
 _submit_locks = {
-    "cloud": threading.Lock(), "local": threading.Lock(), "api": threading.Lock(),
+    "cloud": threading.Lock(), "local": threading.Lock(), "gpu": threading.Lock(), "api": threading.Lock(),
     "video": threading.Lock(),
 }
 VIDEO_MAX_CONCURRENT = 2   # live RunningHub personal API limit verified by code 421
@@ -978,12 +1001,21 @@ def _provider_json_request(request, data=None, timeout=30, max_bytes=4 * 1024 * 
         raise RuntimeError("provider request ended without a response")
     return box["result"]
 
-def comfy_ok():
+def comfy_ok(url=None):
+    target = (url if url is not None else COMFY_URL).rstrip("/")
+    if not target:
+        return False, "not configured"
     try:
-        http_json(COMFY_URL + "/system_stats", timeout=5)
+        http_json(target + "/system_stats", timeout=5)
         return True, "ok"
     except Exception as e:
         return False, str(e)
+
+
+def gpu_comfy_ok():
+    if not GPU_COMFY_URL:
+        return False, "not configured"
+    return comfy_ok(GPU_COMFY_URL)
 
 def comfy_status_detail():
     """Return (comfy_ok, control_ok, detail) for the detector UI."""
@@ -1112,16 +1144,17 @@ def fetch_and_save(im, dest_dir):
     p.write_bytes(data)
     return p
 
-def _comfy_view_url(im, preview=None):
+def _comfy_view_url(im, preview=None, comfy_url=None):
+    base = (comfy_url or COMFY_URL).rstrip("/")
     values = {"filename": im["filename"], "subfolder": im.get("subfolder", ""),
               "type": im.get("type", "output")}
     if preview:
         values["preview"] = preview
-    return f"{COMFY_URL}/view?{urllib.parse.urlencode(values)}"
+    return f"{base}/view?{urllib.parse.urlencode(values)}"
 
-def fetch_preview_and_save(im, dest):
+def fetch_preview_and_save(im, dest, comfy_url=None):
     """Fetch a compact ComfyUI WebP first, then cap decode dimensions."""
-    data = http_bytes(_comfy_view_url(im, preview="webp;55"), timeout=120)
+    data = http_bytes(_comfy_view_url(im, preview="webp;55", comfy_url=comfy_url), timeout=120)
     dest = pathlib.Path(dest)
     try:
         from PIL import Image
@@ -1156,7 +1189,7 @@ def ensure_local_original(job, image):
                   "subfolder": image.get("comfy_subfolder", ""),
                   "type": image.get("comfy_type", "output")}
         image["archive_status"] = "downloading"
-        data = http_bytes(_comfy_view_url(source), timeout=300)
+        data = http_bytes(_comfy_view_url(source, comfy_url=_comfy_url_for(job)), timeout=300)
         part = dest.with_suffix(dest.suffix + ".part")
         part.write_bytes(data)
         part.replace(dest)
@@ -1863,9 +1896,10 @@ def build_api(workflow, prompt, width, height, batch, hd, seed, loras=None, trig
         api[save_id]["inputs"]["images"] = ["500", 0]
     return api
 
-def submit_job(payload):
+def submit_job(payload, comfy_url=None):
+    base = (comfy_url or COMFY_URL).rstrip("/")
     try:
-        r = http_json(COMFY_URL + "/prompt", payload, timeout=120)
+        r = http_json(base + "/prompt", payload, timeout=120)
         if "error" in r:
             raise RuntimeError(f"ComfyUI rejected: {json.dumps(r['error'], ensure_ascii=False)[:400]}")
         if r.get("node_errors"):
@@ -3385,34 +3419,42 @@ def dreamapi_run_image(job, jobdir):
 def local_run_image(job, jobdir, w, prompt=None, negative_prompt=None,
                     batch_size=None, hd=None, seed=None, stage_id=None,
                     stage_label=None, stage_index=0, stage_total=1):
-    """Run one native-batch job on the user's local ComfyUI via COMFY_URL.
-
-    On the relay COMFY_URL is 127.0.0.1:8199, the existing reverse tunnel to
-    the user's 127.0.0.1:8188. No image-provider moderation is involved.
-    """
+    """Run one native-batch job on ComfyUI via COMFY_URL (local) or GPU_COMFY_URL (gpu)."""
     jobdir = pathlib.Path(jobdir)
     jobdir.mkdir(parents=True, exist_ok=True)
+    backend = job.get("generation_backend", "local")
+    is_gpu = backend == "gpu"
+    comfy_url = _comfy_url_for(backend)
+    if not comfy_url:
+        raise RuntimeError("云 GPU 实例未配置或未连接")
+    loras = {
+        k: (pathlib.PurePath(str(v)).name if is_gpu else local_lora_name(v))
+        for k, v in (job.get("loras") or {}).items()
+    }
     api = build_api(
         job["workflow"], prompt if prompt is not None else job["prompt"],
         job["width"], job["height"],
         batch=int(job["batch"]) if batch_size is None else int(batch_size),
         hd=job.get("hd", 0) if hd is None else int(hd),
         seed=int(job["seed"]) if seed is None else int(seed),
-        loras={k: local_lora_name(v) for k, v in (job.get("loras") or {}).items()},
+        loras=loras,
         trigger=job.get("trigger"), translate=False,
         negative_prompt=job.get("negative_prompt", "") if negative_prompt is None else negative_prompt,
-        prefix=f"comfy_panel/local/{job['id']}/{stage_id or 'image'}",
+        prefix=f"comfy_panel/{backend}/{job['id']}/{stage_id or 'image'}",
         lora_strengths=job.get("lora_strengths") or {},
     )
+    if is_gpu:
+        api = _normalize_gpu_api(api)
     if _membership.enabled and job.get('membership_reserved'):
         with _lock_jobs:
             job['submit_started'] = time.time()
             save_jobs()
-    pid = submit_job({"prompt": api})
+    pid = submit_job({"prompt": api}, comfy_url=comfy_url) if is_gpu else submit_job({"prompt": api})
     job["prompt_ids"].append(pid)
     job["comfy_prompt_id"] = pid
-    job["provider_status"] = stage_label or "LOCAL_RUNNING"
-    imgs = _wait_progress(job, pid, stage_index, stage_total)
+    job["provider_status"] = stage_label or ("GPU_RUNNING" if is_gpu else "LOCAL_RUNNING")
+    imgs = (_wait_progress(job, pid, stage_index, stage_total, comfy_url=comfy_url)
+            if is_gpu else _wait_progress(job, pid, stage_index, stage_total))
     images = []
     job["provider_status"] = "RESULT_TRANSFERRING"
     job["transfer_index"] = 0
@@ -3425,7 +3467,8 @@ def local_run_image(job, jobdir, w, prompt=None, negative_prompt=None,
         job["transfer_index"] = index
         job["progress_pct"] = round(min(99, base + span * (0.90 + 0.09 * ((index - 1) / max(1, len(imgs))))))
         preview_file = f"preview_{pathlib.Path(im['filename']).stem}.webp"
-        preview_path = fetch_preview_and_save(im, jobdir / preview_file)
+        preview_path = (fetch_preview_and_save(im, jobdir / preview_file, comfy_url=comfy_url)
+                        if is_gpu else fetch_preview_and_save(im, jobdir / preview_file))
         images.append({
             "url": f"/api/image/{job['id']}/{im['filename']}",
             "preview_url": f"/api/local-preview/{job['id']}/{preview_file}",
@@ -3437,12 +3480,12 @@ def local_run_image(job, jobdir, w, prompt=None, negative_prompt=None,
         })
         job["progress_pct"] = round(min(99, base + span * (0.90 + 0.09 * (index / max(1, len(imgs))))))
     if not images:
-        raise RuntimeError("local ComfyUI returned no images")
+        raise RuntimeError("ComfyUI returned no images")
     job["transfer_finished"] = time.time()
     job["progress_pct"] = round(min(99, base + span))
     if stage_id is None:
         job["images"] = images
-        job["provider_status"] = "LOCAL_PREVIEW_READY"
+        job["provider_status"] = "GPU_PREVIEW_READY" if is_gpu else "LOCAL_PREVIEW_READY"
     return images
 
 
@@ -4752,6 +4795,11 @@ def run_job(job):
             job["status"] = "done"
             job["progress_pct"] = 100
             job["provider_status"] = "LOCAL_DONE"
+        elif generation_backend == "gpu":
+            local_run_image(job, jobdir, w)
+            job["status"] = "done"
+            job["progress_pct"] = 100
+            job["provider_status"] = "GPU_DONE"
         elif generation_backend == "api":
             dreamapi_run_image(job, jobdir)
             job["status"] = "done"
@@ -4776,7 +4824,7 @@ def run_job(job):
     except Exception as e:
         job["status"] = "error"
         job["error"] = str(e)[:500]
-        if job.get('generation_backend') == 'local' and str(e).startswith('ComfyUI execution error:'):
+        if job.get('generation_backend') in ('local', 'gpu') and str(e).startswith('ComfyUI execution error:'):
             job['provider_failure_confirmed_at'] = time.time()
         if job.get('video_queued') and job.get('submit_started') and not job.get('rh_task_id') and not isinstance(e, ProviderTaskFailed):
             job['queue_hold'] = True
@@ -4789,15 +4837,16 @@ def run_job(job):
         _membership.settle(job)
     if job.get("generation_backend", "cloud") == "cloud":
         threading.Thread(target=dispatch_video_queue, daemon=True).start()
-    if job.get("status") == "done" and job.get("generation_backend") == "local":
+    if job.get("status") == "done" and job.get("generation_backend") in ("local", "gpu"):
         threading.Thread(target=archive_local_originals, args=(job,), daemon=True).start()
 
-def _wait_progress(job, pid, img_index, total, timeout=1800):
+def _wait_progress(job, pid, img_index, total, timeout=1800, comfy_url=None):
     """Poll ComfyUI history; reserve the final 10% for result transfer."""
+    base = (comfy_url or COMFY_URL).rstrip("/")
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            h = http_json(f"{COMFY_URL}/history/{pid}", timeout=30)
+            h = http_json(f"{base}/history/{pid}", timeout=30)
         except Exception:
             h = {}
         if pid in h:
@@ -5483,13 +5532,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps(payload, separators=(",", ":")).encode())
         elif path == "/api/health":
             ok, msg = comfy_ok()
+            gpu_ok, _ = gpu_comfy_ok()
             dreamapi_status = dreamapi_transport_status()
             self._send(200, json.dumps({"ok": ok, "comfy": bool(ok), "local_comfy_ok": ok,
+                                        "gpu_comfy_ok": gpu_ok,
                                         "dreamapi_configured": bool(DREAMAPI_KEY),
                                         **dreamapi_status,
                                         "dreamapi_contract_sha256": DREAMAPI_CONTRACT_SHA256,
                                         "draining": bool(_release_draining),
                                         "cloud_busy": self._running_job_id("cloud") is not None,
+                                        "gpu_busy": self._running_job_id("gpu") is not None,
                                         "local_busy": self._running_job_id("local") is not None,
                                         "api_busy": self._running_job_id("api") is not None}).encode())
         elif path == "/api/comfy/status":
@@ -6848,8 +6900,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if prompt_mode not in ("options", "manual"):
             return self._send(400, b'{"error":"unknown prompt_mode"}')
         generation_backend = str(body.get("generation_backend") or "cloud")
-        if generation_backend not in ("cloud", "local", "api"):
+        if generation_backend not in ("cloud", "local", "gpu", "api"):
             return self._send(400, b'{"error":"unknown generation_backend"}')
+        if generation_backend == "gpu" and not GPU_COMFY_URL:
+            return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
         try:
             client_request_id = normalize_client_request_id(body.get("client_request_id"))
         except ValueError as error:

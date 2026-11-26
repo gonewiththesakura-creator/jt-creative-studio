@@ -1,26 +1,26 @@
 {
   "pages": {
     "/": {
-      "module": "/static/assets/index.8def222c9675.js",
-      "markup": "/static/assets/index.40b1d0ddafbc.html",
-      "css": "/static/assets/index.fbfcae1bd836.css",
+      "module": "/static/assets/index.00b0ba8cd8b3.js",
+      "markup": "/static/assets/index.43d1d5806797.html",
+      "css": "/static/assets/index.f335126e0a17.css",
       "title": "JT 灵感工作台"
     },
     "/realism": {
       "module": "/static/assets/realism.77642efa5f5c.js",
       "markup": "/static/assets/realism.13623ab5cda4.html",
-      "css": "/static/assets/realism.c837a857e0ef.css",
+      "css": "/static/assets/realism.090bfe8bcff0.css",
       "title": "图片编辑 · JT 灵感工作台"
     },
     "/video": {
       "module": "/static/assets/video.036e4309fbbf.js",
       "markup": "/static/assets/video.a5d157143d0b.html",
-      "css": "/static/assets/video.260c2f6bf5b6.css",
+      "css": "/static/assets/video.ee9e8f9a89d1.css",
       "title": "JT 视频工作台"
     }
   },
   "singularity": "/static/assets/workbench.f3dbbfb611a2.js",
-  "main": "/static/assets/main.8a21e39ce364.js",
+  "main": "/static/assets/main.21d12a0ff81a.js",
   "assets": [
     "/static/assets/CopyShader.a33057d5ac91.js",
     "/static/assets/EffectComposer.88857d0d9347.js",
@@ -34,15 +34,15 @@
     "/static/assets/UnrealBloomPass.6b2ef6cf2ccd.js",
     "/static/assets/account-storage.0c5081b9ad66.js",
     "/static/assets/account.d2d9c7a3c9e9.js",
-    "/static/assets/accretion-layout.6009bf768051.js",
+    "/static/assets/accretion-layout.bb9e4efe12d2.js",
     "/static/assets/api.e4581fedd51a.js",
     "/static/assets/app.c90001623666.css",
     "/static/assets/appearance.4502ac7e3877.js",
-    "/static/assets/index.40b1d0ddafbc.html",
-    "/static/assets/index.8def222c9675.js",
-    "/static/assets/index.fbfcae1bd836.css",
+    "/static/assets/index.00b0ba8cd8b3.js",
+    "/static/assets/index.43d1d5806797.html",
+    "/static/assets/index.f335126e0a17.css",
     "/static/assets/login-scene.659131d536e8.js",
-    "/static/assets/main.8a21e39ce364.js",
+    "/static/assets/main.21d12a0ff81a.js",
     "/static/assets/media-actions.f50a004b4926.js",
     "/static/assets/membership-admin.fcadc3c8339e.js",
     "/static/assets/page-scope.1f365ea92111.js",
@@ -76,9 +76,9 @@
     "/static/assets/preview.de1d1cf19403.webp",
     "/static/assets/preview.ed7e8d525912.webp",
     "/static/assets/preview.f3423c1c4545.webp",
+    "/static/assets/realism.090bfe8bcff0.css",
     "/static/assets/realism.13623ab5cda4.html",
     "/static/assets/realism.77642efa5f5c.js",
-    "/static/assets/realism.c837a857e0ef.css",
     "/static/assets/retired-upload-storage.04c0ee0da954.js",
     "/static/assets/router.41e204aedabd.js",
     "/static/assets/shaders.7ff4fe47bac2.js",
@@ -96,8 +96,8 @@
     "/static/assets/three-core.9edde002b066.js",
     "/static/assets/three-module.71e909ad3fc6.js",
     "/static/assets/video.036e4309fbbf.js",
-    "/static/assets/video.260c2f6bf5b6.css",
     "/static/assets/video.a5d157143d0b.html",
+    "/static/assets/video.ee9e8f9a89d1.css",
     "/static/assets/workbench.f3dbbfb611a2.js"
   ]
 }
