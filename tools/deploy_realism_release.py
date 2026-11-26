@@ -129,7 +129,8 @@ MIN_PYTEST_FILES = 99
 # 2026-11-19 (V6 stocking): +tests/test_stocking_workflow.py, none removed.
 # 2026-11-20 (stocking preview and comparison): +tests/test_stocking_preview_regression.py, none removed.
 # 2026-11-26 (GPU instance channel & original styles): +tests/test_gpu_backend_and_original_styles.py, none removed.
-RELEASE_TEST_INVENTORY_SHA256 = "f6019df3caf71072b76858918a49f4dd56e194a944bdf2b7e2ccb03efd86d476"
+# 2026-11-26 (video h3_pose on GPU instance): +tests/test_gpu_video_h3_pose.py, none removed.
+RELEASE_TEST_INVENTORY_SHA256 = "f45dde41ebc08650f96d0e9869024027a473c7761eb46d0"
 DREAMAPI_CONTRACT_SHA256 = "d2e692e229a0525590fbbc5ffc4f466faebe70675278d263a44bfd0dffc6f0fa"
 HISTORICAL_DREAMAPI_CONTRACT_SHA256 = "665d283bd420f76f031d9530f1d757f022d6cc16a5c9e9bc315e4966da797959"
 # 2026-10-22: owner-authorized single canary for the accretion release (job a190e498799f, commit ec0c01c).
@@ -3433,6 +3434,47 @@ def reviewed_gpu_instance_and_original_styles_patch(tested_commit, current_head)
         return False
 
 
+REVIEWED_GPU_VIDEO_H3_POSE_COMMIT = "f2cfbd496cb64a8082b181c5fc07d35e324cba98"
+REVIEWED_GPU_VIDEO_H3_POSE_RUNTIME_SHA256 = "6885c872f7f4f3c800bdf431b017249a804bf409f248992ff2559db7ca59f706"
+REVIEWED_GPU_VIDEO_H3_POSE_FRONTEND_SHA256 = "c2c4fdcbfb9b6f1441f84c0ffd05fb36c3156c79e5db9ece76ed8721e8fe6536"
+REVIEWED_GPU_VIDEO_H3_POSE_RELEASE_PATHS_SHA256 = "67088a7b65c93fa4dbd19ad9fc7b7b791245a7ffc782b306c37e1a8f686cb2d2"
+
+
+def reviewed_gpu_video_h3_pose_patch(tested_commit, current_head):
+    """Accept only the reviewed f2cfbd4 h3_pose cloud GPU instance backend & video UI channel toggle."""
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_GPU_VIDEO_H3_POSE_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_GPU_VIDEO_H3_POSE_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_GPU_VIDEO_H3_POSE_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_GPU_VIDEO_H3_POSE_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_GPU_VIDEO_H3_POSE_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_GPU_VIDEO_H3_POSE_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3480,7 +3522,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_stocking_inline_card_patch(commit, current_head)
                                 or reviewed_creator_queue_batch3_patch(commit, current_head)
                                 or reviewed_creator_24h_preview_resilience_patch(commit, current_head)
-                                or reviewed_gpu_instance_and_original_styles_patch(commit, current_head))
+                                or reviewed_gpu_instance_and_original_styles_patch(commit, current_head)
+                                or reviewed_gpu_video_h3_pose_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3524,6 +3567,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_creator_queue_batch3_patch(commit, current_head)
                           or reviewed_creator_24h_preview_resilience_patch(commit, current_head)
                           or reviewed_gpu_instance_and_original_styles_patch(commit, current_head)
+                          or reviewed_gpu_video_h3_pose_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):

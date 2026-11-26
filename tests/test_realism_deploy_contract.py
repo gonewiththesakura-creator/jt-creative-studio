@@ -1560,6 +1560,21 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 }
 
 
+GPU_VIDEO_H3_POSE_ASSET_RENAMES = {
+    'static/assets/video.82f4ad09f496.js': 'static/assets/video.036e4309fbbf.js',
+    'static/assets/video.c8605cf043e9.css': 'static/assets/video.ee9e8f9a89d1.css',
+}
+
+
+def pre_gpu_video_h3_pose_paths(module):
+    """Candidates before f2cfbd4 connected h3_pose video workflow to the cloud GPU instance."""
+    return tuple(GPU_VIDEO_H3_POSE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_gpu_instance_and_original_styles_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_gpu_video_h3_pose_paths(module))
+
+
 GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES = {
     'static/assets/accretion-layout.bb9e4efe12d2.js': 'static/assets/accretion-layout.6009bf768051.js',
     'static/assets/index.00b0ba8cd8b3.js': 'static/assets/index.8def222c9675.js',
@@ -1573,7 +1588,7 @@ GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES = {
 
 def pre_gpu_instance_and_original_styles_paths(module):
     """Candidates before b515bc6 fixed original styles picker & added the cloud GPU instance ('gpu') channel."""
-    return tuple(GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES.get(path, path) for path in pre_gpu_video_h3_pose_paths(module))
 
 
 def use_creator_24h_preview_resilience_paths(monkeypatch, module):
@@ -2777,8 +2792,9 @@ def test_creator_24h_preview_resilience_exception_rejects_a_changed_release_path
 GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD = 'b515bc6d47600480a05c8649762865b62e57e3dc'
 
 
-def test_gpu_instance_and_original_styles_exception_accepts_the_exact_reviewed_payload():
+def test_gpu_instance_and_original_styles_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_gpu_instance_and_original_styles_paths(monkeypatch, module)
     assert module.REVIEWED_GPU_INSTANCE_AND_ORIGINAL_STYLES_COMMIT == GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD
     assert module.REVIEWED_GPU_INSTANCE_AND_ORIGINAL_STYLES_RUNTIME_SHA256 == (
         'a577cd73c87823ac25bac9bade0520d1dccfa3587e836af57d435b37307ce368')
@@ -2793,14 +2809,16 @@ def test_gpu_instance_and_original_styles_exception_accepts_the_exact_reviewed_p
 
 
 @pytest.mark.parametrize('current', [CREATOR_24H_PREVIEW_RESILIENCE_HEAD, CREATOR_QUEUE_BATCH3_HEAD, 'b515bc6', 'HEAD', 'A' * 40, None])
-def test_gpu_instance_and_original_styles_exception_rejects_other_commits(current):
+def test_gpu_instance_and_original_styles_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_gpu_instance_and_original_styles_paths(monkeypatch, module)
     assert not module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_gpu_instance_and_original_styles_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_gpu_instance_and_original_styles_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2814,5 +2832,50 @@ def test_gpu_instance_and_original_styles_exception_rejects_payload_drift(monkey
 
 def test_gpu_instance_and_original_styles_exception_rejects_a_changed_release_path_set(monkeypatch):
     module = load_module()
+    use_gpu_instance_and_original_styles_paths(monkeypatch, module)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD)
+
+
+GPU_VIDEO_H3_POSE_HEAD = 'f2cfbd496cb64a8082b181c5fc07d35e324cba98'
+
+
+def test_gpu_video_h3_pose_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_GPU_VIDEO_H3_POSE_COMMIT == GPU_VIDEO_H3_POSE_HEAD
+    assert module.REVIEWED_GPU_VIDEO_H3_POSE_RUNTIME_SHA256 == (
+        '6885c872f7f4f3c800bdf431b017249a804bf409f248992ff2559db7ca59f706')
+    assert module.REVIEWED_GPU_VIDEO_H3_POSE_FRONTEND_SHA256 == (
+        'c2c4fdcbfb9b6f1441f84c0ffd05fb36c3156c79e5db9ece76ed8721e8fe6536')
+    assert set(GPU_VIDEO_H3_POSE_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_GPU_VIDEO_H3_POSE_RELEASE_PATHS_SHA256 == (
+        '67088a7b65c93fa4dbd19ad9fc7b7b791245a7ffc782b306c37e1a8f686cb2d2')
+    assert module.reviewed_gpu_video_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_VIDEO_H3_POSE_HEAD)
+    assert not module.reviewed_gpu_video_h3_pose_patch('unreviewed-canary', GPU_VIDEO_H3_POSE_HEAD)
+
+
+@pytest.mark.parametrize('current', [GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD, CREATOR_24H_PREVIEW_RESILIENCE_HEAD, 'f2cfbd4', 'HEAD', 'A' * 40, None])
+def test_gpu_video_h3_pose_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_gpu_video_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_gpu_video_h3_pose_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_gpu_video_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_VIDEO_H3_POSE_HEAD)
+
+
+def test_gpu_video_h3_pose_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_gpu_video_h3_pose_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_VIDEO_H3_POSE_HEAD)
