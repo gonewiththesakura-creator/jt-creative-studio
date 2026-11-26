@@ -169,3 +169,44 @@ def test_gpu_local_run_image_uses_gpu_url_and_pure_loras(tmp_path, monkeypatch):
     assert prompt_graph["3"]["inputs"]["vae_name"] == "qwen_image_vae.safetensors"
     assert prompt_graph["70"]["inputs"]["lora_name"] == "01_style1_step900.safetensors"
     assert prompt_graph["71"]["inputs"]["lora_name"] == "01_style1_step900.safetensors"
+
+
+def test_membership_store_allows_gpu_backend_on_legacy_and_new_plans(tmp_path):
+    import pytest
+    from membership_store import MembershipError, MembershipStore
+
+    assert "gpu" in MembershipStore.BACKENDS
+    now = [1800000000]
+    store = MembershipStore(tmp_path / "members.sqlite3", clock=lambda: now[0])
+    admin = store.upsert_identity("https://identity.example", "admin", "admin")
+    admin = store.bootstrap_admin(admin["id"])
+    alice = store.upsert_identity("https://identity.example", "alice", "Alice")
+    bob = store.upsert_identity("https://identity.example", "bob", "Bob")
+
+    legacy_plan = store.save_plan(admin["id"], {
+        "name": "legacy-cloud", "duration_days": 30, "image_units": 5, "video_units": 2,
+        "max_concurrent": 2, "features": ["image", "video"], "backends": ["cloud", "api", "local"],
+        "price_display": "test",
+    })
+    code_a = store.issue_codes(admin["id"], legacy_plan["id"])[0]["code"]
+    store.redeem(alice["id"], code_a)
+
+    res_img = store.reserve_job(alice["id"], "gpu-img-1", "image", 1, "gpu")
+    assert res_img["backend"] == "gpu"
+    store.start_job("gpu-img-1")
+    store.settle_job("gpu-img-1", True)
+
+    res_vid = store.reserve_job(alice["id"], "gpu-vid-1", "video", 1, "gpu")
+    assert res_vid["backend"] == "gpu"
+
+    api_only_plan = store.save_plan(admin["id"], {
+        "name": "api-only", "duration_days": 30, "image_units": 5, "video_units": 0,
+        "max_concurrent": 2, "features": ["image"], "backends": ["api"],
+        "price_display": "test",
+    })
+    code_b = store.issue_codes(admin["id"], api_only_plan["id"])[0]["code"]
+    store.redeem(bob["id"], code_b)
+
+    with pytest.raises(MembershipError) as exc:
+        store.reserve_job(bob["id"], "gpu-img-forbidden", "image", 1, "gpu")
+    assert exc.value.code == "feature_forbidden" and exc.value.status == 403

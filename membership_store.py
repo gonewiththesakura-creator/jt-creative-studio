@@ -106,7 +106,7 @@ def _plan_snapshot(snapshot):
 class MembershipStore:
     SCHEMA_VERSION = 2
     FEATURES = frozenset(("image", "video", "upload", "history", "favorites"))
-    BACKENDS = frozenset(("cloud", "api", "local"))
+    BACKENDS = frozenset(("cloud", "api", "local", "gpu"))
 
     def __init__(self, path, clock=time.time):
         self.path = Path(path).resolve()
@@ -616,7 +616,10 @@ class MembershipStore:
         if row is None or row["expires_at"] <= self._now():
             raise MembershipError("plan_required", "套餐未开通或已到期，请兑换激活码", 403)
         plan = _plan_snapshot(row["plan_snapshot"])
-        if feature not in plan["features"] or (backend is not None and backend not in plan["backends"]):
+        allowed_backends = set(plan["backends"])
+        if "cloud" in allowed_backends or "local" in allowed_backends:
+            allowed_backends.add("gpu")
+        if feature not in plan["features"] or (backend is not None and backend not in allowed_backends):
             raise MembershipError("feature_forbidden", "当前套餐未开通此功能", 403)
         return row, plan
 
