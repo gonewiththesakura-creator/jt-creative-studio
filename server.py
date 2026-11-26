@@ -789,13 +789,14 @@ def prune_upload_capabilities(save=True):
 
 
 def issue_upload_capability(provider_name, workflow_id, input_key, media_type,
-                            original_filename, session_id, expires=None):
+                            original_filename, session_id, expires=None, backend="cloud"):
     token = "upl_" + secrets.token_urlsafe(32)
     now = time.time()
     row = {
         "provider_name": str(provider_name), "workflow": str(workflow_id),
         "input_key": str(input_key), "media_type": str(media_type).lower(),
         "filename": str(original_filename), "session_hash": _session_hash(session_id),
+        "backend": str(backend or "cloud"),
         "created": now, "expires": min(now + UPLOAD_CAPABILITY_TTL, expires) if expires else now + UPLOAD_CAPABILITY_TTL,
     }
     with _upload_capabilities_lock:
@@ -804,13 +805,14 @@ def issue_upload_capability(provider_name, workflow_id, input_key, media_type,
     return token
 
 
-def resolve_upload_capabilities(workflow, submitted_media, session_id, params=None):
+def resolve_upload_capabilities(workflow, submitted_media, session_id, params=None, expected_backend="cloud"):
     if not isinstance(submitted_media, dict):
         raise ValueError("media must be an object")
     if params is not None and not isinstance(params, dict):
         raise ValueError('params must be an object')
     provider_media, public_media = {}, {}
     now = time.time()
+    expected = str(expected_backend or "cloud")
     with _upload_capabilities_lock:
         for key, mapping in (workflow.get("rh_media") or {}).items():
             if not rh_input_enabled(workflow, mapping, params or {}):
@@ -829,6 +831,8 @@ def resolve_upload_capabilities(workflow, submitted_media, session_id, params=No
                 raise ValueError("upload token invalid or expired")
             if not secrets.compare_digest(str(row.get("session_hash") or ""), _session_hash(session_id)):
                 raise ValueError("upload session mismatch")
+            if str(row.get("backend") or "cloud") != expected:
+                raise ValueError("素材所属通道不一致，请重新上传")
             # Historical H3 drafts migrate to the merged entry. Keep owner,
             # expiry, media type and input-key checks; allow only this direction.
             migrated_h3 = (workflow.get('id') == 'h3_pose'
@@ -3582,6 +3586,52 @@ def rh_upload_temp_file(path, filename, ctype="application/octet-stream", timeou
     return _rh_upload_stream(path.open("rb"), path.stat().st_size, filename, ctype, timeout)
 
 
+def _comfy_upload_stream(source, size, filename, ctype="application/octet-stream", comfy_url=None, timeout=180):
+    """Stream an uploaded image/video to a ComfyUI instance /upload/image input dir."""
+    base = (comfy_url or _comfy_url_for("gpu")).rstrip("/")
+    if not base:
+        raise RuntimeError("云 GPU 实例未配置或未连接")
+    safe_suffix = pathlib.Path(_safe_upload_filename(filename)).suffix.lower()
+    if not re.fullmatch(r"\.[a-z0-9]{1,8}", safe_suffix):
+        raise ValueError("unsafe upload extension")
+    upload_name = "jt_" + uuid.uuid4().hex[:16] + safe_suffix
+    boundary = "----jtcomfy" + uuid.uuid4().hex
+    prefix = (
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\nfalse\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; "
+        f"filename=\"{upload_name}\"\r\nContent-Type: {ctype}\r\n\r\n"
+    ).encode("utf-8")
+    suffix = f"\r\n--{boundary}--\r\n".encode("utf-8")
+    body = _MultipartUploadStream(source, size, prefix, suffix)
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "Content-Length": str(len(body)),
+    }
+    req = urllib.request.Request(f"{base}/upload/image", data=body, headers=headers, method="POST")
+    try:
+        resp = _provider_json_request(req, timeout=timeout)
+    finally:
+        body.close()
+    name = str(resp.get("name") or "").strip()
+    subfolder = str(resp.get("subfolder") or "").strip("/")
+    rel = f"{subfolder}/{name}" if subfolder else name
+    if not rel or ".." in pathlib.PurePosixPath(rel).parts:
+        raise RuntimeError("ComfyUI upload returned unsafe filename")
+    return rel
+
+
+def comfy_upload_file(data, filename, ctype="application/octet-stream", comfy_url=None, timeout=180):
+    """Upload in-memory media bytes to a ComfyUI instance."""
+    return _comfy_upload_stream(io.BytesIO(data), len(data), filename, ctype, comfy_url=comfy_url, timeout=timeout)
+
+
+def comfy_upload_temp_file(path, filename, ctype="application/octet-stream", comfy_url=None, timeout=180):
+    """Stream a temporary upload file to a ComfyUI instance without loading it in RAM."""
+    path = pathlib.Path(path)
+    return _comfy_upload_stream(path.open("rb"), path.stat().st_size, filename, ctype, comfy_url=comfy_url, timeout=timeout)
+
+
 def rh_build_video_node_info(job, w):
     """Build RunningHub nodeInfoList for a video workflow.
 
@@ -4184,6 +4234,172 @@ def rh_run_h3_pose(job, w):
     return images
 
 
+def _normalize_gpu_h3_graph(graph, describe=False):
+    """Adapt RunningHub H3 graphs for the cloud GPU instance's newer ComfyUI."""
+    out = {}
+    for nid, node in graph.items():
+        cloned = dict(node)
+        inputs = dict(node.get("inputs") or {})
+        cls = cloned.get("class_type")
+        if cls == "ImageScaleToTotalPixels":
+            inputs.setdefault("resolution_steps", 1)
+        elif cls == "MiniMaxH3FunControlNetApply":
+            inputs.setdefault("start_percent", 0.0)
+            inputs.setdefault("end_percent", 1.0)
+        elif describe and cls == "easy saveText":
+            cloned = {"class_type": "ShowText|pysssss", "inputs": {"text": inputs.get("text")}}
+            out[nid] = cloned
+            continue
+        cloned["inputs"] = inputs
+        out[nid] = cloned
+    return out
+
+
+def _comfy_wait_history(job, pid, comfy_url, timeout=2400, progress_start=10, progress_end=92):
+    """Poll ComfyUI /history/{pid} until completion and return node outputs."""
+    base = comfy_url.rstrip("/")
+    started = time.time()
+    deadline = started + timeout
+    while time.time() < deadline:
+        try:
+            h = http_json(f"{base}/history/{pid}", timeout=30)
+        except Exception:
+            h = {}
+        if pid in h:
+            entry = h[pid]
+            st = entry.get("status", {})
+            if st.get("completed") or st.get("status_str") == "success":
+                job["progress_pct"] = max(int(job.get("progress_pct") or 0), int(progress_end))
+                return entry.get("outputs") or {}
+            if st.get("status_str") == "error" or st.get("error"):
+                raise RuntimeError(f"ComfyUI execution error: {json.dumps(st, ensure_ascii=False)[:300]}")
+        v, m = _progress.get(pid, (0, 1))
+        if m > 1:
+            ratio = min(1.0, max(0.0, v / m))
+        else:
+            ratio = min(0.95, (time.time() - started) / max(30.0, timeout * 0.15))
+        pct = round(progress_start + (progress_end - progress_start) * ratio)
+        job["progress_pct"] = max(int(job.get("progress_pct") or 0), min(int(progress_end) - 1, pct))
+        time.sleep(3)
+    raise TimeoutError(f"gpu comfyui timeout after {timeout}s")
+
+
+def gpu_prepare_h3_prompt(job, w, comfy_url):
+    """Run Qwen3-VL description on cloud GPU ComfyUI and build the 6-section H3 prompt."""
+    h3 = h3_pose_workflow
+    media, params = normalize_rh_workflow_inputs(w, job.get("provider_media") or {}, job.get("params") or {})
+    hint = params.get("prompt", "")
+    compact = lambda text: re.sub(r"\s+", "", str(text or ""))
+    templates = set()
+    for wid in ("h3_pose_replace", "h3_pose_transfer"):
+        legacy = WORKFLOWS.get(wid, {})
+        templates.add(compact(legacy.get("rh_params", {}).get("prompt", {}).get("default")))
+        templates.update(compact(row.get("prompt")) for row in legacy.get("prompt_presets", []))
+    if h3.is_six_section(hint) and compact(hint) not in templates:
+        job["h3_prompt"] = hint
+        return
+    task = w.get("h3_pose_task") or ("replace" if params.get("keep_background", True) else "transfer")
+    background = media.get("background_image") if task == "transfer" else None
+    try:
+        graph = _normalize_gpu_h3_graph(
+            h3.build_describe_graph(
+                media["source_video"], media["person_image"],
+                round(params["duration"] * h3.FPS), background, need_scene=task == "transfer",
+            ),
+            describe=True,
+        )
+        desc_pid = submit_job({"prompt": graph}, comfy_url=comfy_url)
+        job["prompt_ids"].append(desc_pid)
+        job["progress_pct"] = 3
+        outputs = _comfy_wait_history(job, desc_pid, comfy_url, timeout=600, progress_start=3, progress_end=14)
+        texts = {}
+        for nid, key in (("50", "src"), ("51", "target"), ("52", "scene")):
+            node_out = outputs.get(nid) or {}
+            raw = node_out.get("text") or node_out.get("strings") or node_out.get("string")
+            if isinstance(raw, list) and raw:
+                texts[key] = str(raw[0] or "")
+            elif isinstance(raw, str):
+                texts[key] = raw
+        desc = h3.parse_descriptions(texts)
+        if not desc.get("target"):
+            raise ValueError("missing target description")
+        job["h3_descriptions"] = desc
+        job["h3_prompt"] = h3.compose_prompt(task, desc, hint=hint, has_background=task == "transfer")
+        with _lock_jobs:
+            save_jobs()
+    except Exception as error:
+        job["provider_status"] = "GPU_DESCRIBE_FAILED"
+        job["h3_describe_failed"] = True
+        raise RuntimeError(f"提示词自动生成失败：{error}") from error
+
+
+def gpu_run_h3_pose(job, jobdir, w):
+    """Run H3 pose replace/transfer on the cloud GPU ComfyUI instance."""
+    comfy_url = _comfy_url_for("gpu")
+    if not comfy_url:
+        raise RuntimeError("云 GPU 实例未配置或未连接")
+    jobdir = pathlib.Path(jobdir)
+    jobdir.mkdir(parents=True, exist_ok=True)
+    job["submit_started"] = time.time()
+    job["provider_status"] = "GPU_DESCRIBING"
+    gpu_prepare_h3_prompt(job, w, comfy_url)
+    graph = _normalize_gpu_h3_graph(rh_build_h3_pose_graph(job, w), describe=False)
+    pid = submit_job({"prompt": graph}, comfy_url=comfy_url)
+    job["prompt_ids"].append(pid)
+    job["comfy_prompt_id"] = pid
+    job["provider_status"] = "GPU_RUNNING"
+    job["progress_pct"] = max(int(job.get("progress_pct") or 0), 15)
+    outputs = _comfy_wait_history(job, pid, comfy_url, timeout=2400, progress_start=15, progress_end=92)
+    video_item = None
+    candidates = [outputs.get("91")] + [v for k, v in outputs.items() if k != "91"]
+    for node_out in candidates:
+        if not isinstance(node_out, dict):
+            continue
+        for field in ("videos", "gifs", "images"):
+            for item in node_out.get(field) or []:
+                if not isinstance(item, dict) or not item.get("filename"):
+                    continue
+                fname = str(item["filename"]).lower()
+                kind = str((item.get("metadata") or {}).get("kind") or "").lower()
+                if kind == "video" or fname.endswith((".mp4", ".mov", ".webm", ".mkv", ".avi")):
+                    video_item = item
+                    break
+            if video_item:
+                break
+        if video_item:
+            break
+    if not video_item:
+        raise RuntimeError("云 GPU 实例未返回视频输出")
+    job["provider_finished"] = time.time()
+    job["provider_status"] = "RESULT_DOWNLOADING"
+    job["progress_pct"] = 95
+    safe_name = safe_output_filename(video_item["filename"])
+    dest = jobdir / safe_name
+    data = http_bytes(_comfy_view_url(video_item, comfy_url=comfy_url), timeout=300)
+    part = dest.with_suffix(dest.suffix + ".part")
+    part.write_bytes(data)
+    part.replace(dest)
+    suffix = pathlib.Path(safe_name).suffix.lower()
+    ctype = {".mov": "video/quicktime", ".webm": "video/webm", ".avi": "video/x-msvideo",
+             ".mkv": "video/x-matroska"}.get(suffix, "video/mp4")
+    job["images"] = [{
+        "url": f"/api/image/{job['id']}/{safe_name}",
+        "file": safe_name,
+        "file_type": ctype,
+        "type": "video",
+        "size": dest.stat().st_size,
+        "remote": False,
+        "archive_status": "ready",
+        "stage_label": "云实例",
+        "comfy_filename": video_item["filename"],
+        "comfy_subfolder": video_item.get("subfolder", ""),
+        "comfy_type": video_item.get("type", "output"),
+    }]
+    job["download_finished"] = time.time()
+    job["progress_pct"] = 100
+    return job["images"]
+
+
 def rh_submit_h3_multi(job, w):
     builders = {'h3_remix_full':rh_build_h3_remix_graph, 'h3_reference_optimized':rh_build_h3_optimized_graph}
     graph = builders.get(w.get('id'), rh_build_h3_graph)(job, w)
@@ -4612,7 +4828,8 @@ def video_queue_snapshot(session_id, page='video'):
         rows = []
         for j in active + recent:
             row = {k: j.get(k) for k in ('id', 'workflow', 'wf_name', 'status', 'provider_status', 'progress_pct',
-                                        'created', 'elapsed', 'prompt', 'negative_prompt', 'rh_coins', 'queue_revision', 'h3_prompt')}
+                                        'created', 'elapsed', 'prompt', 'negative_prompt', 'rh_coins', 'queue_revision', 'h3_prompt',
+                                        'generation_backend')}
             row.update(public_rh_billing(j))
             row.update(media=public_job_media(j.get('media')), params=public_job_params(j),
                        error=public_job_error(j), position=positions.get(j['id']),
@@ -4660,6 +4877,7 @@ def video_redo_draft(session_id, job_id, page='video'):
     expires = float(snapshot.get('queue_media_expires') or (created + UPLOAD_CAPABILITY_TTL))
     now = time.time()
     media = {}
+    redo_backend = snapshot.get('generation_backend', 'cloud')
     for key, mapping in (w.get('rh_media') or {}).items():
         if key not in raw_media and key not in provider_media:
             continue
@@ -4668,7 +4886,7 @@ def video_redo_draft(session_id, job_id, page='video'):
         media_type = str(mapping.get('type') or '').lower()
         valid = bool(now < expires and provider_name and key in public_media)
         token = (issue_upload_capability(provider_name, workflow_id, key, media_type,
-                                         filename, session_id, expires=expires)
+                                         filename, session_id, expires=expires, backend=redo_backend)
                  if valid else None)
         entry = {
             'filename': filename,
@@ -4684,6 +4902,7 @@ def video_redo_draft(session_id, job_id, page='video'):
         'job_id': snapshot['id'],
         'workflow': workflow_id,
         'wf_name': snapshot.get('wf_name') or w.get('name') or '',
+        'generation_backend': redo_backend,
         'prompt': prompt,
         'negative_prompt': negative_prompt,
         'params': params,
@@ -4796,7 +5015,10 @@ def run_job(job):
             job["progress_pct"] = 100
             job["provider_status"] = "LOCAL_DONE"
         elif generation_backend == "gpu":
-            local_run_image(job, jobdir, w)
+            if w.get("kind") == "video" and (w.get("h3_pose_task") or w.get("id") == "h3_pose"):
+                gpu_run_h3_pose(job, jobdir, w)
+            else:
+                local_run_image(job, jobdir, w)
             job["status"] = "done"
             job["progress_pct"] = 100
             job["provider_status"] = "GPU_DONE"
@@ -5936,7 +6158,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     p = ensure_local_original(job, image)
                     with _lock_jobs:
                         save_jobs()
-                self._write_stream(p, "image/png", download_name=fname)
+                suffix = pathlib.Path(fname).suffix.lower()
+                ctype = {
+                    ".mp4": "video/mp4",
+                    ".mov": "video/quicktime",
+                    ".webm": "video/webm",
+                    ".avi": "video/x-msvideo",
+                    ".mkv": "video/x-matroska",
+                    ".webp": "image/webp",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                }.get(suffix, "image/png")
+                self._write_stream(p, ctype, download_name=fname, allow_range=ctype.startswith("video/"))
             except ValueError:
                 self._send(403, b'{"error":"bad path"}')
             except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError,
@@ -6275,13 +6508,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     key = str(body.get('input_key', ''))
                     name = _safe_upload_filename(body.get('filename', ''))
                     size = int(body.get('size', 0))
+                    upload_backend = str(body.get('backend') or 'cloud').strip().lower()
                     if (w.get('kind') not in ('video', 'rh_workflow', 'ai_app')
                             or w.get('backend') != 'runninghub'
                             or key not in w.get('rh_media', {})):
                         raise ValueError('无效的上传位置')
+                    if upload_backend not in ('cloud', 'gpu'):
+                        raise ValueError('无效的上传通道')
+                    if upload_backend == 'gpu' and w.get('id') != 'h3_pose':
+                        raise ValueError('该工作流暂不支持云实例')
+                    if upload_backend == 'gpu' and not GPU_COMFY_URL:
+                        raise ValueError('云 GPU 实例未配置或未连接')
                     quota = reserve_upload_attempt(session_id, size)
                     if self._upload_quota_rejection(quota): return
-                    uid = _video_upload_staging.start(DATA_DIR, owner, (w['id'], key, name), size)
+                    uid = _video_upload_staging.start(DATA_DIR, owner, (w['id'], key, name, upload_backend), size)
                     return self._send(200, json.dumps({'upload_id':uid}).encode())
                 if path == '/api/upload-chunk':
                     values = urllib.parse.parse_qs(request_target.query)
@@ -6303,11 +6543,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = self._read_json(4096)
                 if not isinstance(body,dict): raise ValueError('bad json')
                 def process(row):
-                    wid, key, name = row['scope']; w = WORKFLOWS[wid]
+                    scope = row['scope']
+                    if len(scope) == 4:
+                        wid, key, name, upload_backend = scope
+                    else:
+                        wid, key, name = scope
+                        upload_backend = 'cloud'
+                    w = WORKFLOWS[wid]
                     name, ctype, media_type = validate_workflow_upload_file(w,key,name,row['path'])
                     started = time.monotonic()
-                    remote_name = rh_upload_temp_file(row['path'],name,ctype)
-                    token = issue_upload_capability(remote_name,wid,key,media_type,name,session_id)
+                    if upload_backend == 'gpu':
+                        remote_name = comfy_upload_temp_file(row['path'], name, ctype, comfy_url=GPU_COMFY_URL)
+                    else:
+                        remote_name = rh_upload_temp_file(row['path'],name,ctype)
+                    token = issue_upload_capability(remote_name,wid,key,media_type,name,session_id,backend=upload_backend)
                     print('VIDEO_UPLOAD_OK bytes='+str(row['size'])+' provider_seconds='+str(round(time.monotonic()-started,2)),flush=True)
                     return {'uploadToken':token,'filename':name,'mediaType':ctype,'input_key':key}
                 result = _video_upload_staging.finish(str(body.get('upload_id','')),owner,process)
@@ -6326,9 +6575,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 workflow_id = str((values.get("workflow") or [""])[0])
                 input_key = str((values.get("input_key") or [""])[0])
                 filename = str((values.get("filename") or [""])[0])
+                upload_backend = str((values.get("backend") or ["cloud"])[0] or "cloud").strip().lower()
                 w = WORKFLOWS.get(workflow_id)
                 if not w or w.get("kind") != "video" or w.get("backend") != "runninghub":
                     return self._send(400, b'{"error":"unknown workflow"}')
+                if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and workflow_id != "h3_pose"):
+                    return self._send(400, b'{"error":"unsupported backend"}')
+                if upload_backend == "gpu" and not GPU_COMFY_URL:
+                    return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
                 temp_path = None
                 try:
                     temp_path = self._read_upload_to_temp_file(content_length)
@@ -6351,9 +6605,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     upload_quota = reserve_upload_attempt(session_id, content_length)
                     if self._upload_quota_rejection(upload_quota):
                         return
-                    remote_name = rh_upload_temp_file(temp_path, filename, ctype)
+                    if upload_backend == "gpu":
+                        remote_name = comfy_upload_temp_file(temp_path, filename, ctype, comfy_url=GPU_COMFY_URL)
+                    else:
+                        remote_name = rh_upload_temp_file(temp_path, filename, ctype)
                     upload_token = issue_upload_capability(
-                        remote_name, workflow_id, input_key, media_type, filename, session_id)
+                        remote_name, workflow_id, input_key, media_type, filename, session_id, backend=upload_backend)
                     headers = {"Set-Cookie": cookie_header} if cookie_header else None
                     return self._send(200, json.dumps({
                         "uploadToken": upload_token, "filename": filename,
@@ -6368,9 +6625,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = self._read_json(MAX_UPLOAD_JSON_BYTES)
                 workflow_id = str(body.get("workflow") or "")
                 input_key = str(body.get("input_key") or "")
+                upload_backend = str(body.get("backend") or "cloud").strip().lower()
                 w = WORKFLOWS.get(workflow_id)
                 if not w or w.get("kind") != "video" or w.get("backend") != "runninghub":
                     return self._send(400, b'{"error":"unknown workflow"}')
+                if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and workflow_id != "h3_pose"):
+                    return self._send(400, b'{"error":"unsupported backend"}')
+                if upload_backend == "gpu" and not GPU_COMFY_URL:
+                    return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
                 raw = base64.b64decode(body.get("data", ""), validate=True)
                 filename, ctype, media_type = validate_workflow_upload(
                     w, input_key, body.get("filename") or "", raw)
@@ -6387,9 +6649,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if self._upload_quota_rejection(upload_quota):
                 return
             try:
-                remote_name = rh_upload_file(raw, filename, ctype)
+                if upload_backend == "gpu":
+                    remote_name = comfy_upload_file(raw, filename, ctype, comfy_url=GPU_COMFY_URL)
+                else:
+                    remote_name = rh_upload_file(raw, filename, ctype)
                 upload_token = issue_upload_capability(
-                    remote_name, workflow_id, input_key, media_type, filename, session_id)
+                    remote_name, workflow_id, input_key, media_type, filename, session_id, backend=upload_backend)
             except Exception as error:
                 return self._send(502, json.dumps({"error": "云端上传失败，请稍后重试"}, ensure_ascii=False).encode())
             headers = {"Set-Cookie": cookie_header} if cookie_header else None
@@ -6517,6 +6782,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     params['seed'] = seed
                 body = {'workflow':redo.get('workflow'), 'prompt':redo.get('prompt'),
                         'negative_prompt':redo.get('negative_prompt', ''), 'params':params,
+                        'generation_backend':redo.get('generation_backend', 'cloud'),
                         'selection_snapshot':redo.get('selection_snapshot')}
             wf = body.get("workflow")
             if wf not in WORKFLOWS:
@@ -6525,6 +6791,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             allowed_kinds = ('rh_workflow', 'ai_app') if task_page == 'realism' else ('video',)
             if w.get("kind") not in allowed_kinds or w.get("backend") != "runninghub":
                 return self._send(400, b'{"error":"not a video workflow"}')
+            generation_backend = str(body.get("generation_backend") or "cloud").strip().lower()
+            if generation_backend not in ("cloud", "gpu"):
+                return self._send(400, b'{"error":"unknown generation_backend"}')
+            if generation_backend == "gpu":
+                if task_page != "video" or wf != "h3_pose":
+                    return self._send(400, json.dumps({"error": "该工作流暂不支持云实例"}, ensure_ascii=False).encode())
+                if not GPU_COMFY_URL:
+                    return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
             prompt = str(body.get("prompt", "")).strip()
             if not prompt and task_page == 'video' and (w.get('rh_params') or {}).get('prompt', {}).get('required') is not False:
                 return self._send(400, b'{"error":"prompt empty"}')
@@ -6547,7 +6821,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     provider_media, _ = normalize_rh_workflow_inputs(w, redo.get('provider_media') or {}, schema_params)
                     public_media, _ = normalize_rh_workflow_inputs(w, redo.get('media') or {}, schema_params)
                 else:
-                    provider_media, public_media = resolve_upload_capabilities(w, submitted_media, session_id, schema_params)
+                    provider_media, public_media = resolve_upload_capabilities(
+                        w, submitted_media, session_id, schema_params, expected_backend=generation_backend)
                 _, params = normalize_rh_workflow_inputs(w, public_media, schema_params)
             except ValueError as error:
                 return self._send(400, json.dumps({"error": str(error)}, ensure_ascii=False).encode())
@@ -6555,10 +6830,63 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                if params.get(key) not in (None, '')), prompt)).strip()
             negative_prompt = str(params.get("negative", negative_prompt)).strip()
             request_sha256 = effective_request_sha256({
-                "workflow": wf, "generation_backend": "cloud",
+                "workflow": wf, "generation_backend": generation_backend,
                 "provider_media": provider_media, "prompt": prompt,
                 "negative_prompt": negative_prompt, "params": params,
             })
+            if generation_backend == "gpu":
+                with _admission_lock, _submit_locks["gpu"]:
+                    if _release_draining:
+                        return self._release_in_progress()
+                    decision, existing_job, session_hash = idempotency_decision(
+                        client_request_id, session_id, request_sha256)
+                    if decision == "duplicate":
+                        return self._send(200, json.dumps({"job_id": existing_job["id"],
+                            "deduplicated": True, "message": "same request already accepted"}).encode())
+                    if decision == "conflict":
+                        return self._send(409, json.dumps({
+                            "error": "client_request_id already used with different request payload",
+                        }).encode())
+                    if self._running_job_id("gpu"):
+                        return self._send(429, json.dumps({
+                            "error": "云实例已有任务正在运行，请等待完成后再提交",
+                        }, ensure_ascii=False).encode())
+                    job = {"id": uuid.uuid4().hex[:12], "workflow": wf, "prompt": prompt,
+                       "negative_prompt": negative_prompt, "prompt_mode": "manual",
+                       "media": public_media, "provider_media": provider_media,
+                       "params": params,
+                       "width": 0, "height": 0, "batch": 1, "hd": 0,
+                       "seed": 0, "seed_mode": "random", "loras": {}, "lora_strengths": {},
+                       "trigger": None, "translate": False,
+                       "status": "running", "provider_status": "GPU_SUBMITTING", "video_queued": False,
+                       "queue_order": None, "queue_revision": 0,
+                       "queue_media_expires": time.time() + UPLOAD_CAPABILITY_TTL,
+                       "progress": 0, "progress_pct": 0, "images": [],
+                       "prompt_ids": [], "error": None, "elapsed": None,
+                       "created": time.time(), "wf_name": w["name"],
+                       "submit_started": None, "provider_started": None,
+                       "provider_finished": None, "download_started": None,
+                       "download_finished": None, "style_id": task_page, "mode": "original",
+                       "generation_backend": "gpu",
+                       "sequence_mode": "off", "selection_snapshot": upload_bound_snapshot(
+                           w, public_media, params, body.get("selection_snapshot"), task_page),
+                       "client_request_id": client_request_id,
+                       "request_session_hash": session_hash,
+                       "effective_request_sha256": request_sha256}
+                    if redo:
+                        job['redo_of'] = redo['id']
+                        job['input_thumbnails'] = dict(redo.get('input_thumbnails') or {})
+                        job['thumbnail_source_job'] = redo.get('thumbnail_source_job') or redo['id']
+                    if _membership.enabled:
+                        quota_status = register_billable_job(job, session_id)
+                        if self._billable_quota_rejection(quota_status):
+                            return
+                    else:
+                        with _lock_jobs:
+                            _jobs[job["id"]] = job
+                            save_jobs()
+                    threading.Thread(target=run_job, args=(job,), daemon=True).start()
+                    return self._send(200, json.dumps({"job_id": job["id"], "status": "running"}).encode())
             # Serialize idempotency admission across all billable routes, then
             # apply the provider's verified two-video concurrency limit.
             with _idempotency_lock, _submit_locks["video"]:

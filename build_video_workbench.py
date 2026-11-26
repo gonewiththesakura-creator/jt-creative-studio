@@ -31,6 +31,9 @@ css += '''
 .remix-toggle input[type=checkbox]{flex:0 0 auto;width:20px;height:20px;accent-color:#c9a76a}
 .remix-field .note{line-height:1.6;margin-top:5px}.remix-field audio{width:100%;max-width:100%;height:44px}
 .remix-form .drop{position:relative}.remix-form .drop .local-media-preview{max-width:100%}
+.video-backend-switch{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0 4px;padding:4px;border:1px solid rgba(255,255,255,.12);border-radius:10px;background:rgba(255,255,255,.04)}
+.video-backend-switch button{min-height:34px;border:0;border-radius:7px;background:transparent;color:inherit;font-size:12px;font-weight:700;cursor:pointer;opacity:.72;transition:background .15s,opacity .15s}
+.video-backend-switch button.active{background:rgba(255,169,92,.2);color:#ffbe85;opacity:1}
 '''
 css += '\n' + (ROOT / 'sources' / 'compact_workflow_form.css').read_text(encoding='utf8')
 body = body.replace('<div class="gallery-main" id="galleryMain"></div><div class="gallery-strip">', '<div class="gallery-viewer"><div class="gallery-main" id="galleryMain"></div><div class="gallery-navigation">').replace('<div class="gallery-thumbs" id="galleryThumbs"></div>', '').replace('aria-label="下一个结果">→</button></div></section>', 'aria-label="下一个结果">›</button></div></div><div class="gallery-thumbs" id="galleryThumbs"></div></section>').replace('aria-label="上一个结果">←</button>', 'aria-label="上一个结果">‹</button>')

@@ -13,9 +13,9 @@
       "title": "图片编辑 · JT 灵感工作台"
     },
     "/video": {
-      "module": "/static/assets/video.036e4309fbbf.js",
+      "module": "/static/assets/video.82f4ad09f496.js",
       "markup": "/static/assets/video.a5d157143d0b.html",
-      "css": "/static/assets/video.ee9e8f9a89d1.css",
+      "css": "/static/assets/video.c8605cf043e9.css",
       "title": "JT 视频工作台"
     }
   },
@@ -95,9 +95,9 @@
     "/static/assets/three-LICENSE.8b378ebe60e2.txt",
     "/static/assets/three-core.9edde002b066.js",
     "/static/assets/three-module.71e909ad3fc6.js",
-    "/static/assets/video.036e4309fbbf.js",
+    "/static/assets/video.82f4ad09f496.js",
     "/static/assets/video.a5d157143d0b.html",
-    "/static/assets/video.ee9e8f9a89d1.css",
+    "/static/assets/video.c8605cf043e9.css",
     "/static/assets/workbench.f3dbbfb611a2.js"
   ]
 }

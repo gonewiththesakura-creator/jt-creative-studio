@@ -2,11 +2,13 @@
 // to its own authenticated API and resumes an interrupted finalization in place.
 const accountMediaUploads=new WeakMap();
 async function sendAccountMediaFile(url,file,onProgress){
-  const query=new URL(url,location.origin).searchParams,scope=[query.get('workflow'),query.get('input_key')].join(':');
+  const query=new URL(url,location.origin).searchParams,backend=query.get('backend'),scope=[query.get('workflow'),query.get('input_key'),backend||'cloud'].join(':');
   let uploads=accountMediaUploads.get(file);if(!uploads){uploads=new Map();accountMediaUploads.set(file,uploads)}
   let upload=uploads.get(scope);
   if(!upload){
-    const result=await api('/api/upload-start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workflow:query.get('workflow'),input_key:query.get('input_key'),filename:file.name,size:file.size}),signal:AbortSignal.timeout(20000)});
+    const startBody={workflow:query.get('workflow'),input_key:query.get('input_key'),filename:file.name,size:file.size};
+    if(backend==='gpu')startBody.backend='gpu';
+    const result=await api('/api/upload-start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(startBody),signal:AbortSignal.timeout(20000)});
     upload={id:result.upload_id,offset:0};uploads.set(scope,upload);
   }
   try{

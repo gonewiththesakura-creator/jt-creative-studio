@@ -69,9 +69,12 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          '_PreviewFetch','_download_preview_source','start_remote_preview','prewarm_remote_previews',
                          'public_job_images','_rh_billing_snapshot','_rh_stocking_refine_each',
                          # 2026-11-26: cloud GPU instance ('gpu') channel routing & path normalization
-                         # (tests/test_gpu_backend_and_original_styles.py).
+                         # (tests/test_gpu_backend_and_original_styles.py, test_gpu_video_h3_pose.py).
                          '_comfy_url_for','_normalize_gpu_api','comfy_ok','gpu_comfy_ok','_comfy_view_url',
-                         'fetch_preview_and_save','ensure_local_original','submit_job','local_run_image','_wait_progress'}
+                         'fetch_preview_and_save','ensure_local_original','submit_job','local_run_image','_wait_progress',
+                         '_comfy_upload_stream','comfy_upload_file','comfy_upload_temp_file',
+                         '_normalize_gpu_h3_graph','_comfy_wait_history','gpu_prepare_h3_prompt','gpu_run_h3_pose',
+                         'issue_upload_capability'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
                         '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES',
