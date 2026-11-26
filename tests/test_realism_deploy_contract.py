@@ -2837,7 +2837,7 @@ def test_gpu_instance_and_original_styles_exception_rejects_a_changed_release_pa
     assert not module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD)
 
 
-GPU_VIDEO_H3_POSE_HEAD = 'f2cfbd496cb64a8082b181c5fc07d35e324cba98'
+GPU_VIDEO_H3_POSE_HEAD = '9167c01e5f1ea3ad9f9dc4f3de30cf4614607605'
 
 
 def test_gpu_video_h3_pose_exception_accepts_the_exact_reviewed_payload():

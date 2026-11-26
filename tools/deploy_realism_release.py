@@ -3434,14 +3434,14 @@ def reviewed_gpu_instance_and_original_styles_patch(tested_commit, current_head)
         return False
 
 
-REVIEWED_GPU_VIDEO_H3_POSE_COMMIT = "f2cfbd496cb64a8082b181c5fc07d35e324cba98"
+REVIEWED_GPU_VIDEO_H3_POSE_COMMIT = "9167c01e5f1ea3ad9f9dc4f3de30cf4614607605"
 REVIEWED_GPU_VIDEO_H3_POSE_RUNTIME_SHA256 = "6885c872f7f4f3c800bdf431b017249a804bf409f248992ff2559db7ca59f706"
 REVIEWED_GPU_VIDEO_H3_POSE_FRONTEND_SHA256 = "c2c4fdcbfb9b6f1441f84c0ffd05fb36c3156c79e5db9ece76ed8721e8fe6536"
 REVIEWED_GPU_VIDEO_H3_POSE_RELEASE_PATHS_SHA256 = "67088a7b65c93fa4dbd19ad9fc7b7b791245a7ffc782b306c37e1a8f686cb2d2"
 
 
 def reviewed_gpu_video_h3_pose_patch(tested_commit, current_head):
-    """Accept only the reviewed f2cfbd4 h3_pose cloud GPU instance backend & video UI channel toggle."""
+    """Accept only the reviewed 9167c01 h3_pose cloud GPU instance & membership gpu backend fix."""
     if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
             or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
         return False
