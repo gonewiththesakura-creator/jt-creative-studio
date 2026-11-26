@@ -1560,6 +1560,26 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 }
 
 
+GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES = {
+    'static/assets/accretion-layout.bb9e4efe12d2.js': 'static/assets/accretion-layout.6009bf768051.js',
+    'static/assets/index.00b0ba8cd8b3.js': 'static/assets/index.8def222c9675.js',
+    'static/assets/index.43d1d5806797.html': 'static/assets/index.40b1d0ddafbc.html',
+    'static/assets/index.f335126e0a17.css': 'static/assets/index.fbfcae1bd836.css',
+    'static/assets/main.21d12a0ff81a.js': 'static/assets/main.8a21e39ce364.js',
+    'static/assets/realism.090bfe8bcff0.css': 'static/assets/realism.c837a857e0ef.css',
+    'static/assets/video.ee9e8f9a89d1.css': 'static/assets/video.260c2f6bf5b6.css',
+}
+
+
+def pre_gpu_instance_and_original_styles_paths(module):
+    """Candidates before b515bc6 fixed original styles picker & added the cloud GPU instance ('gpu') channel."""
+    return tuple(GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_creator_24h_preview_resilience_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_gpu_instance_and_original_styles_paths(module))
+
+
 CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES = {
     'static/assets/accretion-layout.6009bf768051.js': 'static/assets/accretion-layout.ff27e61842f6.js',
     'static/assets/app.c90001623666.css': 'static/assets/app.2237c83e43d6.css',
@@ -1574,7 +1594,7 @@ CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES = {
 
 def pre_creator_24h_preview_resilience_paths(module):
     """Candidates before df90013 shipped 24h Creator pagination, COS preview & video playback resilience."""
-    return tuple(CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(CREATOR_24H_PREVIEW_RESILIENCE_ASSET_RENAMES.get(path, path) for path in pre_gpu_instance_and_original_styles_paths(module))
 
 
 def use_creator_queue_batch3_paths(monkeypatch, module):
@@ -2709,8 +2729,9 @@ def test_creator_queue_batch3_exception_rejects_a_changed_release_path_set(monke
 CREATOR_24H_PREVIEW_RESILIENCE_HEAD = 'df90013036014a42963f41d58ce2c4ff2286399c'
 
 
-def test_creator_24h_preview_resilience_exception_accepts_the_exact_reviewed_payload():
+def test_creator_24h_preview_resilience_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_creator_24h_preview_resilience_paths(monkeypatch, module)
     assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_COMMIT == CREATOR_24H_PREVIEW_RESILIENCE_HEAD
     assert module.REVIEWED_CREATOR_24H_PREVIEW_RESILIENCE_RUNTIME_SHA256 == (
         'a363036d566a6dffa327ba050c62f00049f73a468acf72a9e46525a34fc41344')
@@ -2725,14 +2746,16 @@ def test_creator_24h_preview_resilience_exception_accepts_the_exact_reviewed_pay
 
 
 @pytest.mark.parametrize('current', [CREATOR_QUEUE_BATCH3_HEAD, STOCKING_INLINE_CARD_HEAD, 'f06af76', 'df90013', 'HEAD', 'A' * 40, None])
-def test_creator_24h_preview_resilience_exception_rejects_other_commits(current):
+def test_creator_24h_preview_resilience_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_creator_24h_preview_resilience_paths(monkeypatch, module)
     assert not module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_creator_24h_preview_resilience_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_creator_24h_preview_resilience_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2746,5 +2769,50 @@ def test_creator_24h_preview_resilience_exception_rejects_payload_drift(monkeypa
 
 def test_creator_24h_preview_resilience_exception_rejects_a_changed_release_path_set(monkeypatch):
     module = load_module()
+    use_creator_24h_preview_resilience_paths(monkeypatch, module)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_creator_24h_preview_resilience_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_24H_PREVIEW_RESILIENCE_HEAD)
+
+
+GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD = 'b515bc6d47600480a05c8649762865b62e57e3dc'
+
+
+def test_gpu_instance_and_original_styles_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_GPU_INSTANCE_AND_ORIGINAL_STYLES_COMMIT == GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD
+    assert module.REVIEWED_GPU_INSTANCE_AND_ORIGINAL_STYLES_RUNTIME_SHA256 == (
+        'a577cd73c87823ac25bac9bade0520d1dccfa3587e836af57d435b37307ce368')
+    assert module.REVIEWED_GPU_INSTANCE_AND_ORIGINAL_STYLES_FRONTEND_SHA256 == (
+        '44b574cb82bc055bf7329dbd12c318c65b975b9681eee0f698dab409dedab7fc')
+    assert set(GPU_INSTANCE_AND_ORIGINAL_STYLES_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_GPU_INSTANCE_AND_ORIGINAL_STYLES_RELEASE_PATHS_SHA256 == (
+        'a4c42b38718ad8709e4e44675249e03948ef32c9568a0f7562319cb45008fa3b')
+    assert module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD)
+    assert not module.reviewed_gpu_instance_and_original_styles_patch('unreviewed-canary', GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD)
+
+
+@pytest.mark.parametrize('current', [CREATOR_24H_PREVIEW_RESILIENCE_HEAD, CREATOR_QUEUE_BATCH3_HEAD, 'b515bc6', 'HEAD', 'A' * 40, None])
+def test_gpu_instance_and_original_styles_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_gpu_instance_and_original_styles_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD)
+
+
+def test_gpu_instance_and_original_styles_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_gpu_instance_and_original_styles_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD)
