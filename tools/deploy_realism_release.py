@@ -130,7 +130,7 @@ MIN_PYTEST_FILES = 99
 # 2026-11-20 (stocking preview and comparison): +tests/test_stocking_preview_regression.py, none removed.
 # 2026-11-26 (GPU instance channel & original styles): +tests/test_gpu_backend_and_original_styles.py, none removed.
 # 2026-11-26 (video h3_pose on GPU instance): +tests/test_gpu_video_h3_pose.py, none removed.
-RELEASE_TEST_INVENTORY_SHA256 = "f45dde41ebc08650f96d0e9869024027a473c7761eb46d0"
+RELEASE_TEST_INVENTORY_SHA256 = "f45dde41ebc08650f96d0e9869024027a473c7aacd8534f021f56c7761eb46d0"
 DREAMAPI_CONTRACT_SHA256 = "d2e692e229a0525590fbbc5ffc4f466faebe70675278d263a44bfd0dffc6f0fa"
 HISTORICAL_DREAMAPI_CONTRACT_SHA256 = "665d283bd420f76f031d9530f1d757f022d6cc16a5c9e9bc315e4966da797959"
 # 2026-10-22: owner-authorized single canary for the accretion release (job a190e498799f, commit ec0c01c).
