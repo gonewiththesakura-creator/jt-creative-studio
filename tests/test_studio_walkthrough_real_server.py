@@ -611,7 +611,7 @@ def test_admin_showcase_picture_and_name_reach_the_scheme_cards(browser, site, t
         # Creator style cards are managed in the same tab (owner, 2026-11-12).
         style = page.locator('[data-showcase="style.sketch"]')
         expect(style).to_contain_text('原名：铅绘')
-        assert page.locator('[data-showcase^="style."]').count() == 10
+        assert page.locator('[data-showcase^="style."]').count() == 11
         style.locator('input[type=text]').fill('手绘铅笔')
         style.get_by_role('button', name='保存名字').click()
         expect(page.locator('#membershipAdminStatus')).to_have_text('名字已保存。')
