@@ -1560,6 +1560,26 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 }
 
 
+GPU_QUEUE_STATUS_QWEN21_ASSET_RENAMES = {
+    'static/assets/accretion-layout.6a3694cf6f9e.js': 'static/assets/accretion-layout.bb9e4efe12d2.js',
+    'static/assets/app.157a3dfe37ec.css': 'static/assets/app.c90001623666.css',
+    'static/assets/index.be83ebf03cc1.js': 'static/assets/index.eccc2cec25c4.js',
+    'static/assets/main.3319cc6bbb06.js': 'static/assets/main.21d12a0ff81a.js',
+    'static/assets/media-actions.4bae07f8db05.js': 'static/assets/media-actions.f50a004b4926.js',
+    'static/assets/realism.6a6e99a99980.js': 'static/assets/realism.77642efa5f5c.js',
+    'static/assets/realism.9634e3a6bad9.css': 'static/assets/realism.090bfe8bcff0.css',
+}
+
+
+def pre_gpu_queue_status_qwen21_paths(module):
+    """Candidates before d2af617 added GPU FIFO queue, running cancel, fail-fast, status pill, and Qwen 2.1."""
+    return tuple(GPU_QUEUE_STATUS_QWEN21_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_creator_none_option_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_gpu_queue_status_qwen21_paths(module))
+
+
 CREATOR_NONE_OPTION_ASSET_RENAMES = {
     'static/assets/index.eccc2cec25c4.js': 'static/assets/index.bd107ddccb66.js',
 }
@@ -1567,7 +1587,7 @@ CREATOR_NONE_OPTION_ASSET_RENAMES = {
 
 def pre_creator_none_option_paths(module):
     """Candidates before 0a62686 added runtime none-option support for original & sketch_repro styles."""
-    return tuple(CREATOR_NONE_OPTION_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(CREATOR_NONE_OPTION_ASSET_RENAMES.get(path, path) for path in pre_gpu_queue_status_qwen21_paths(module))
 
 
 def use_sketch_repro_style_paths(monkeypatch, module):
@@ -2965,8 +2985,9 @@ def test_sketch_repro_style_exception_rejects_a_changed_release_path_set(monkeyp
 CREATOR_NONE_OPTION_HEAD = '0a6268600aab8c88b84bdabb7b2f462346686052'
 
 
-def test_creator_none_option_exception_accepts_the_exact_reviewed_payload():
+def test_creator_none_option_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_creator_none_option_paths(monkeypatch, module)
     assert module.REVIEWED_CREATOR_NONE_OPTION_COMMIT == CREATOR_NONE_OPTION_HEAD
     assert module.REVIEWED_CREATOR_NONE_OPTION_RUNTIME_SHA256 == (
         'b5785967885edeaf50a1564f019df081cbc8643313035bb01fa1226f879bfe75')
@@ -2981,14 +3002,16 @@ def test_creator_none_option_exception_accepts_the_exact_reviewed_payload():
 
 
 @pytest.mark.parametrize('current', [SKETCH_REPRO_STYLE_HEAD, GPU_VIDEO_H3_POSE_HEAD, '0a62686', 'HEAD', 'A' * 40, None])
-def test_creator_none_option_exception_rejects_other_commits(current):
+def test_creator_none_option_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_creator_none_option_paths(monkeypatch, module)
     assert not module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_creator_none_option_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_creator_none_option_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -3002,5 +3025,50 @@ def test_creator_none_option_exception_rejects_payload_drift(monkeypatch, change
 
 def test_creator_none_option_exception_rejects_a_changed_release_path_set(monkeypatch):
     module = load_module()
+    use_creator_none_option_paths(monkeypatch, module)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_NONE_OPTION_HEAD)
+
+
+GPU_QUEUE_STATUS_QWEN21_HEAD = 'd2af6170052027fd78bbc30da46159543ce3f4a5'
+
+
+def test_gpu_queue_status_qwen21_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_COMMIT == GPU_QUEUE_STATUS_QWEN21_HEAD
+    assert module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_RUNTIME_SHA256 == (
+        'd811d5f31564982129ca3128b545409a9e3bdd6d711653ffbd5670cdd78fd501')
+    assert module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_FRONTEND_SHA256 == (
+        '735aa68b8cd50f0d56aef20c864a1e75f89f2cb3585a22ce966b6ab2d6f25d4a')
+    assert set(GPU_QUEUE_STATUS_QWEN21_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_RELEASE_PATHS_SHA256 == (
+        'aed8922a4975ac94db039e4fa384da7456f9c47dc962e3e491e62ddd92fcbbd7')
+    assert module.reviewed_gpu_queue_status_qwen21_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_QUEUE_STATUS_QWEN21_HEAD)
+    assert not module.reviewed_gpu_queue_status_qwen21_patch('unreviewed-canary', GPU_QUEUE_STATUS_QWEN21_HEAD)
+
+
+@pytest.mark.parametrize('current', [CREATOR_NONE_OPTION_HEAD, SKETCH_REPRO_STYLE_HEAD, 'd2af617', 'HEAD', 'A' * 40, None])
+def test_gpu_queue_status_qwen21_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_gpu_queue_status_qwen21_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_gpu_queue_status_qwen21_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_gpu_queue_status_qwen21_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_QUEUE_STATUS_QWEN21_HEAD)
+
+
+def test_gpu_queue_status_qwen21_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_gpu_queue_status_qwen21_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, GPU_QUEUE_STATUS_QWEN21_HEAD)

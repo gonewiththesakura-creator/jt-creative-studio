@@ -3557,6 +3557,47 @@ def reviewed_creator_none_option_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_GPU_QUEUE_STATUS_QWEN21_COMMIT = "d2af6170052027fd78bbc30da46159543ce3f4a5"
+REVIEWED_GPU_QUEUE_STATUS_QWEN21_RUNTIME_SHA256 = "d811d5f31564982129ca3128b545409a9e3bdd6d711653ffbd5670cdd78fd501"
+REVIEWED_GPU_QUEUE_STATUS_QWEN21_FRONTEND_SHA256 = "735aa68b8cd50f0d56aef20c864a1e75f89f2cb3585a22ce966b6ab2d6f25d4a"
+REVIEWED_GPU_QUEUE_STATUS_QWEN21_RELEASE_PATHS_SHA256 = "aed8922a4975ac94db039e4fa384da7456f9c47dc962e3e491e62ddd92fcbbd7"
+
+
+def reviewed_gpu_queue_status_qwen21_patch(tested_commit, current_head):
+    """Accept only the reviewed d2af617 GPU FIFO queue, running cancel, fail-fast, status pill, and Qwen 2.1 patch."""
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_GPU_QUEUE_STATUS_QWEN21_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_GPU_QUEUE_STATUS_QWEN21_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_GPU_QUEUE_STATUS_QWEN21_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_GPU_QUEUE_STATUS_QWEN21_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_GPU_QUEUE_STATUS_QWEN21_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_GPU_QUEUE_STATUS_QWEN21_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3607,7 +3648,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_gpu_instance_and_original_styles_patch(commit, current_head)
                                 or reviewed_gpu_video_h3_pose_patch(commit, current_head)
                                 or reviewed_sketch_repro_style_patch(commit, current_head)
-                                or reviewed_creator_none_option_patch(commit, current_head))
+                                or reviewed_creator_none_option_patch(commit, current_head)
+                                or reviewed_gpu_queue_status_qwen21_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3654,6 +3696,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_gpu_video_h3_pose_patch(commit, current_head)
                           or reviewed_sketch_repro_style_patch(commit, current_head)
                           or reviewed_creator_none_option_patch(commit, current_head)
+                          or reviewed_gpu_queue_status_qwen21_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
