@@ -3030,14 +3030,14 @@ def test_creator_none_option_exception_rejects_a_changed_release_path_set(monkey
     assert not module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_NONE_OPTION_HEAD)
 
 
-GPU_QUEUE_STATUS_QWEN21_HEAD = 'd2af6170052027fd78bbc30da46159543ce3f4a5'
+GPU_QUEUE_STATUS_QWEN21_HEAD = 'b0aed2b198d5319e3a5863de8680797615eeea1c'
 
 
 def test_gpu_queue_status_qwen21_exception_accepts_the_exact_reviewed_payload():
     module = load_module()
     assert module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_COMMIT == GPU_QUEUE_STATUS_QWEN21_HEAD
     assert module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_RUNTIME_SHA256 == (
-        'd811d5f31564982129ca3128b545409a9e3bdd6d711653ffbd5670cdd78fd501')
+        '34786eefa816699d21e1b7d97b8b966508df44f1f6240b1f8dcb7259e9559959')
     assert module.REVIEWED_GPU_QUEUE_STATUS_QWEN21_FRONTEND_SHA256 == (
         '735aa68b8cd50f0d56aef20c864a1e75f89f2cb3585a22ce966b6ab2d6f25d4a')
     assert set(GPU_QUEUE_STATUS_QWEN21_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
