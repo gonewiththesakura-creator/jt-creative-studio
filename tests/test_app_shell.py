@@ -74,7 +74,7 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          'fetch_preview_and_save','ensure_local_original','submit_job','local_run_image','_wait_progress',
                          '_comfy_upload_stream','comfy_upload_file','comfy_upload_temp_file',
                          '_normalize_gpu_h3_graph','_comfy_wait_history','gpu_prepare_h3_prompt','gpu_run_h3_pose',
-                         '_interrupt_gpu_comfy','_comfy_queue_missing','gpu_build_qwen21_graph','gpu_run_qwen21',
+                         '_interrupt_gpu_comfy','_comfy_queue_missing','_free_gpu_comfy_memory','gpu_build_qwen21_graph','gpu_run_qwen21',
                          'issue_upload_capability'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         'QWEN21_ASPECT_SIZES',

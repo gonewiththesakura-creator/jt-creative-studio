@@ -3429,6 +3429,16 @@ def dreamapi_run_image(job, jobdir):
     return job["images"]
 
 
+def _free_gpu_comfy_memory(comfy_url):
+    """Unload cached models on the 32GB-RAM GPU container before heavy workflow switches."""
+    if not comfy_url:
+        return
+    try:
+        http_json(comfy_url.rstrip("/") + "/free", {"unload_models": True, "free_memory": True}, timeout=10)
+    except Exception:
+        pass
+
+
 def local_run_image(job, jobdir, w, prompt=None, negative_prompt=None,
                     batch_size=None, hd=None, seed=None, stage_id=None,
                     stage_label=None, stage_index=0, stage_total=1):
@@ -3440,6 +3450,8 @@ def local_run_image(job, jobdir, w, prompt=None, negative_prompt=None,
     comfy_url = _comfy_url_for(backend)
     if not comfy_url:
         raise RuntimeError("云 GPU 实例未配置或未连接")
+    if is_gpu:
+        _free_gpu_comfy_memory(comfy_url)
     loras = {
         k: (pathlib.PurePath(str(v)).name if is_gpu else local_lora_name(v))
         for k, v in (job.get("loras") or {}).items()
@@ -4406,11 +4418,13 @@ def gpu_run_h3_pose(job, jobdir, w):
     comfy_url = _comfy_url_for("gpu")
     if not comfy_url:
         raise RuntimeError("云 GPU 实例未配置或未连接")
+    _free_gpu_comfy_memory(comfy_url)
     jobdir = pathlib.Path(jobdir)
     jobdir.mkdir(parents=True, exist_ok=True)
     job["submit_started"] = time.time()
     job["provider_status"] = "GPU_DESCRIBING"
     gpu_prepare_h3_prompt(job, w, comfy_url)
+    _free_gpu_comfy_memory(comfy_url)
     graph = _normalize_gpu_h3_graph(rh_build_h3_pose_graph(job, w), describe=False)
     pid = submit_job({"prompt": graph}, comfy_url=comfy_url)
     job["prompt_ids"].append(pid)
@@ -4532,6 +4546,7 @@ def gpu_run_qwen21(job, jobdir, w):
     comfy_url = _comfy_url_for("gpu")
     if not comfy_url:
         raise RuntimeError("云 GPU 实例未配置或未连接")
+    _free_gpu_comfy_memory(comfy_url)
     jobdir = pathlib.Path(jobdir)
     jobdir.mkdir(parents=True, exist_ok=True)
     media, params = normalize_rh_workflow_inputs(w, job.get("provider_media") or {}, job.get("params") or {})
