@@ -4621,7 +4621,7 @@ def rh_run_video(job, w):
     raise RuntimeError("RH video task timeout")
 
 
-def _video_waiting(backend=None):
+def _video_waiting_by_backend(backend=None):
     return sorted(
         (
             j for j in _jobs.values()
@@ -4630,6 +4630,10 @@ def _video_waiting(backend=None):
         ),
         key=lambda j: (j.get('queue_order', j['created']),
                        j.get('queue_slot_created', j['created']), j.get('queue_slot_id', j['id'])))
+
+
+def _video_waiting():
+    return _video_waiting_by_backend(None)
 
 
 def _gpu_waiting():
@@ -4675,7 +4679,7 @@ def dispatch_video_queue():
         if _release_draining:
             return
         free = max(0, VIDEO_MAX_CONCURRENT - sum(bool(_cloud_slot_used(j)) for j in _jobs.values()))
-        for job in _video_waiting('cloud'):
+        for job in _video_waiting_by_backend('cloud'):
             if free <= 0:
                 break
             if time.time() >= job.get('queue_media_expires', 0):
@@ -5037,7 +5041,7 @@ def showcase_admin(actor, body, action='showcase'):
 
 def video_queue_snapshot(session_id, page='video'):
     with _lock_jobs:
-        cloud_waiting = _video_waiting('cloud')
+        cloud_waiting = _video_waiting_by_backend('cloud')
         gpu_waiting = _gpu_waiting()
         positions = {j['id']: i + 1 for i, j in enumerate(cloud_waiting)}
         positions.update({j['id']: i + 1 for i, j in enumerate(gpu_waiting)})
@@ -5183,14 +5187,14 @@ def edit_video_queue(session_id, body, page='video'):
         if body.get('revision') != job.get('queue_revision', 0):
             raise ValueError('任务已更新，请刷新队列后重试')
         job_backend = job.get('generation_backend', 'cloud')
-        before = {j['id']: dict(j) for j in _video_waiting(job_backend)}
+        before = {j['id']: dict(j) for j in _video_waiting_by_backend(job_backend)}
         action = body.get('action')
         if action == 'cancel':
             job.update(status='cancelled', provider_status='CANCELLED', error=None, cancel_confirmed_at=time.time())
         elif action in ('top', 'up', 'down'):
             # Reassign only this owner's existing slots, leaving every other
             # account's position and optimistic revision untouched.
-            rows = [row for row in _video_waiting(job_backend) if row.get('style_id') == page and session_owns_record(session_id, row)]
+            rows = [row for row in _video_waiting_by_backend(job_backend) if row.get('style_id') == page and session_owns_record(session_id, row)]
             slots = [(row.get('queue_order', row['created']), row.get('queue_slot_created', row['created']),
                       row.get('queue_slot_id', row['id'])) for row in rows]
             index = rows.index(job)
@@ -6612,7 +6616,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 upload_token = issue_upload_capability(
                     remote_name, workflow_id, input_key, media_type, filename, session_id, backend=upload_backend)
             except Exception as error:
-                return self._send(502, json.dumps({"error": "上传失败，请稍后重试"}, ensure_ascii=False).encode())
+                err_msg = "云实例上传失败，请稍后重试" if upload_backend == "gpu" else "云端上传失败，请稍后重试"
+                return self._send(502, json.dumps({"error": err_msg}, ensure_ascii=False).encode())
             headers = {"Set-Cookie": cookie_header} if cookie_header else None
             return self._send(200, json.dumps({
                 "uploadToken": upload_token, "filename": filename,

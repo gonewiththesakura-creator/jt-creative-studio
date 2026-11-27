@@ -21,7 +21,7 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
     current_source=(ROOT/'server.py').read_text(encoding='utf8')
     def business(source):
         tree=ast.parse(source)
-        queue_functions={'normalize_video_thumbnail','_video_waiting','_gpu_waiting','_cloud_slot_used','_gpu_slot_used','dispatch_video_queue',
+        queue_functions={'normalize_video_thumbnail','_video_waiting','_video_waiting_by_backend','_gpu_waiting','_cloud_slot_used','_gpu_slot_used','dispatch_video_queue',
                          'video_queue_loop','video_queue_snapshot','edit_video_queue',
                          'load_jobs','run_job','main','video_redoable','video_redo_draft','clear_video_ui','scoped_history_jobs',
                          # Optional reference wiring and capability checks have dedicated HTTP/runtime tests.
