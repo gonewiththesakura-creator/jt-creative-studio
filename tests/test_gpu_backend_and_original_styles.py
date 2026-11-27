@@ -210,3 +210,106 @@ def test_membership_store_allows_gpu_backend_on_legacy_and_new_plans(tmp_path):
     with pytest.raises(MembershipError) as exc:
         store.reserve_job(bob["id"], "gpu-img-forbidden", "image", 1, "gpu")
     assert exc.value.code == "feature_forbidden" and exc.value.status == 403
+
+
+def test_sketch_repro_cloud_and_gpu_route(tmp_path, monkeypatch):
+    m = _load_server()
+    monkeypatch.setattr(m, "_jobs", {})
+    monkeypatch.setattr(m, "save_jobs", lambda: None)
+    monkeypatch.setattr(m, "run_job", lambda job: None)
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cookie = "jt_session=" + m._encode_session_cookie("sketch-repro-session-123456")
+
+    def req(method, path, body):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        raw = json.dumps(body).encode("utf-8")
+        headers = {
+            "Cookie": cookie,
+            "Content-Type": "application/json",
+            "Content-Length": str(len(raw)),
+        }
+        conn.request(method, path, raw, headers)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    exact_prompt = "masterpiece, best quality, highres, very aesthetic,\n\njt_style1_v2,\n\n1girl, solo"
+    try:
+        for idx, backend in enumerate(("cloud", "gpu")):
+            st, data = req("POST", "/api/generate", {
+                "workflow": "anima02",
+                "prompt": exact_prompt,
+                "negative_prompt": "lowres",
+                "width": 904,
+                "height": 1704,
+                "batch": 1,
+                "hd": 0,
+                "seed_mode": "fixed",
+                "seed": 384462909408807,
+                "style_id": "sketch_repro",
+                "mode": "original",
+                "generation_backend": backend,
+                "client_request_id": f"sketch-repro-{backend}-{idx}",
+            })
+            assert st == 200, data
+            job = m._jobs[data["job_id"]]
+            assert (job["width"], job["height"]) == (904, 1704)
+            assert job["trigger"] == ""
+            assert job["loras"] == {
+                "LORA1": "02_style2_step900.safetensors",
+                "LORA2": "02_style2_step900.safetensors",
+            }
+            assert job["lora_strengths"] == {"LORA1": 0.7, "LORA2": 0.6}
+
+            if backend == "cloud":
+                nodes = {
+                    (item["nodeId"], item["fieldName"]): item["fieldValue"]
+                    for item in m.rh_build_node_info(job)
+                }
+                assert nodes[("4", "text")] == exact_prompt
+                assert nodes[("6", "width")] == 904
+                assert nodes[("6", "height")] == 1704
+                assert nodes[("7", "lora_name")] == "02_style2_step900.safetensors"
+                assert nodes[("8", "lora_name")] == "02_style2_step900.safetensors"
+                assert nodes[("7", "strength_model")] == 0.7
+                assert nodes[("8", "strength_model")] == 0.6
+                assert nodes[("10", "seed")] == 384462909408807
+            else:
+                captured = {}
+                buf = io.BytesIO()
+                Image.new("RGB", (64, 64), (240, 240, 240)).save(buf, format="PNG")
+                png_bytes = buf.getvalue()
+
+                def fake_submit(payload, comfy_url=None):
+                    captured["payload"] = payload
+                    return "pid-sketch-repro"
+
+                def fake_wait(j, pid, stage_index, stage_total, timeout=1800, comfy_url=None):
+                    return [{"filename": "repro.png", "subfolder": "", "type": "output"}]
+
+                def fake_preview(im, dest, comfy_url=None):
+                    p = Path(dest)
+                    p.write_bytes(png_bytes)
+                    return p
+
+                monkeypatch.setattr(m, "submit_job", fake_submit)
+                monkeypatch.setattr(m, "_wait_progress", fake_wait)
+                monkeypatch.setattr(m, "fetch_preview_and_save", fake_preview)
+                m.local_run_image(job, tmp_path, m.WORKFLOWS["anima02"])
+                graph = captured["payload"]["prompt"]
+                assert graph["4"]["inputs"]["text"] == exact_prompt
+                assert graph["6"]["inputs"]["width"] == 904
+                assert graph["6"]["inputs"]["height"] == 1704
+                assert graph["70"]["inputs"]["lora_name"] == "02_style2_step900.safetensors"
+                assert graph["71"]["inputs"]["lora_name"] == "02_style2_step900.safetensors"
+                assert graph["70"]["inputs"]["strength_model"] == 0.7
+                assert graph["71"]["inputs"]["strength_model"] == 0.6
+                assert graph["9"]["inputs"]["seed"] == 384462909408807
+    finally:
+        srv.shutdown()
+        srv.server_close()

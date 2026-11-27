@@ -1,8 +1,8 @@
 {
   "pages": {
     "/": {
-      "module": "/static/assets/index.00b0ba8cd8b3.js",
-      "markup": "/static/assets/index.43d1d5806797.html",
+      "module": "/static/assets/index.bd107ddccb66.js",
+      "markup": "/static/assets/index.3acc4fbe6f45.html",
       "css": "/static/assets/index.f335126e0a17.css",
       "title": "JT 灵感工作台"
     },
@@ -38,8 +38,8 @@
     "/static/assets/api.e4581fedd51a.js",
     "/static/assets/app.c90001623666.css",
     "/static/assets/appearance.4502ac7e3877.js",
-    "/static/assets/index.00b0ba8cd8b3.js",
-    "/static/assets/index.43d1d5806797.html",
+    "/static/assets/index.3acc4fbe6f45.html",
+    "/static/assets/index.bd107ddccb66.js",
     "/static/assets/index.f335126e0a17.css",
     "/static/assets/login-scene.659131d536e8.js",
     "/static/assets/main.21d12a0ff81a.js",

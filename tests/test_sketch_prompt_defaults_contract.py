@@ -33,5 +33,10 @@ checks["server corrected triggers"]=all(x in SERVER for x in ['"sketch": {\n    
 checks["old incorrect triggers absent from generated data"]=all(x not in json.dumps(s,ensure_ascii=False) for x in ['jt_inkwash_v1','jt_softpaint_v1','jt_style1_v2','jt_style2_v2'])
 checks["prepare applies configured defaults"]="defaultSelections" in HTML and "defaultMode" in HTML and "find(x=>x[0]===label)" in HTML
 checks["initial style is sketch"]="let currentStyle='sketch'" in HTML
+checks["sketch_repro derived safely without altering style-configs"]=(
+ 'data-style="sketch_repro"' in HTML
+ and '"sketch_repro":{"short":"铅绘复刻"' in HTML
+ and '"sketch_repro": {' in SERVER
+)
 for k,v in checks.items():print(k,v)
 sys.exit(0 if checks and all(checks.values()) else 1)

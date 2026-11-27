@@ -86,7 +86,10 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                         # 2026-11-21: 24h site-wide history window and 100-item favorites cap with auto-eviction.
                         'HISTORY_RETENTION_SECONDS','MAX_FAVORITES',
                         # 2026-11-26: cloud GPU instance ('gpu') ComfyUI URL and backend submit lock.
-                        'GPU_COMFY_URL','_submit_locks'}
+                        'GPU_COMFY_URL','_submit_locks',
+                        # 2026-11-26: standalone 'sketch_repro' style preset (covered by
+                        # tests/test_gpu_backend_and_original_styles.py and tests/test_sketch_prompt_defaults_contract.py).
+                        'STYLE_PRESETS'}
         tree.body=[n for n in tree.body if not (
             isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name in queue_functions) and not (
             isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in

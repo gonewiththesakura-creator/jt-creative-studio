@@ -213,6 +213,12 @@ STYLE_PRESETS = {
         "LORA2": "01_style1_step900.safetensors",
         "strengths": {"LORA1": 0.7, "LORA2": 0.6},
     },
+    "sketch_repro": {
+        "trigger": "",
+        "LORA1": "02_style2_step900.safetensors",
+        "LORA2": "02_style2_step900.safetensors",
+        "strengths": {"LORA1": 0.7, "LORA2": 0.6},
+    },
     "graphic": {
         "trigger": "jt_style2_v1",
         "LORA1": "02_style2_step900.safetensors",
@@ -7273,6 +7279,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if api_ratio not in DREAMAPI_RATIO_SIZES:
                 return self._send(400, b'{"error":"unknown DreamAPI aspect ratio"}')
             width, height = DREAMAPI_RATIO_SIZES[api_ratio]
+        style_id = str(body.get("style_id") or "cold")
         with _admission_lock, _submit_locks[generation_backend]:
             if _release_draining:
                 return self._release_in_progress()
@@ -7280,8 +7287,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 presets = w["size_presets"]
                 if not (width > 0 and height > 0):
                     width, height = presets[0]["w"], presets[0]["h"]
-                # FLUX native latents are multiples of 16; round so delivered size is exact
-                width, height = max(256, round(width / 16) * 16), max(256, round(height / 16) * 16)
+                # FLUX native latents are multiples of 16; sketch_repro keeps Anima 8px step (e.g. 904x1704)
+                size_step = 8 if style_id == "sketch_repro" else 16
+                width, height = max(256, round(width / size_step) * size_step), max(256, round(height / size_step) * size_step)
             if width and height and not (256 <= width <= 2048 and 256 <= height <= 2048):
                 return self._send(400, b'{"error":"size out of range 256-2048"}')
             seed_mode = str(body.get("seed_mode") or "random")
@@ -7298,7 +7306,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, b'{"error":"fixed seed out of range"}')
             if seed_mode == "random":
                 seed = secrets.randbelow(2**53 - 1) + 1
-            style_id = str(body.get("style_id") or "cold")
             mode = str(body.get("mode") or "original")
             if style_id not in STYLE_PRESETS:
                 return self._send(400, b'{"error":"unknown style_id"}')

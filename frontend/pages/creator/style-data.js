@@ -2,6 +2,7 @@ const styleLoads=new Map();
 let styleSwitchVersion=0;
 async function ensureStyle(id){
  if(STYLE_CONFIGS[id])return STYLE_CONFIGS[id];
+ if(id==='sketch_repro'){const base=await ensureStyle('original_sketch');STYLE_CONFIGS[id]={...base,name:'铅绘复刻·原版02双LoRA',short:'铅绘复刻',trigger:'',preview:STYLE_BOOT.sketch_repro?.preview||base.preview,preview_thumb:undefined};return STYLE_CONFIGS[id];}
  if(!STYLE_ASSETS[id])throw Error('画风配置不存在');
  if(!styleLoads.has(id))styleLoads.set(id,fetch(STYLE_ASSETS[id],{cache:'force-cache'}).then(async r=>{
   if(!r.ok)throw Error('画风配置加载失败：HTTP '+r.status);
@@ -38,7 +39,7 @@ async function loadStyleConfigs(){
 async function applySnapshot(snapshot){
  if(!snapshot?.state)return;
  const version=++styleSwitchVersion;
- try{await ensureStyle(STYLE_ASSETS[snapshot.style]?snapshot.style:'cold');
+ try{await ensureStyle((snapshot.style==='sketch_repro'||STYLE_ASSETS[snapshot.style])?snapshot.style:'cold');
   if(version===styleSwitchVersion)applyLoadedSnapshot(snapshot);
  }catch(error){styleLoadError(error)}
 }
