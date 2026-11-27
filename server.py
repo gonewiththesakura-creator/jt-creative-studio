@@ -47,6 +47,8 @@ UPLOAD_USAGE_FILE = DATA_DIR / "upload_usage.json"
 GPU_CONFIG_FILE = DATA_DIR / "gpu_instance_config.json"
 _gpu_config_lock = threading.Lock()
 _gpu_runtime_config = {}
+_gpu_node_cache_lock = threading.Lock()
+_gpu_node_cache = {}
 
 # RunningHub API 适配
 RH_BASE = "https://www.runninghub.ai/openapi/v2"
@@ -4485,7 +4487,29 @@ def rh_run_h3_pose(job, w):
     return images
 
 
-def _normalize_gpu_h3_graph(graph, describe=False):
+def _gpu_has_node(comfy_url, class_type, ttl=600):
+    """Return True if target GPU ComfyUI exposes ``class_type`` (cached per URL)."""
+    base = str(comfy_url or "").strip().rstrip("/")
+    if not base or not class_type:
+        return False
+    key = (base, class_type)
+    now = time.time()
+    with _gpu_node_cache_lock:
+        cached = _gpu_node_cache.get(key)
+        if cached and (now - cached[1]) < ttl:
+            return cached[0]
+    present = False
+    try:
+        info = http_json(f"{base}/object_info/{urllib.parse.quote(class_type, safe='')}", timeout=5)
+        present = isinstance(info, dict) and class_type in info
+    except Exception:
+        present = False
+    with _gpu_node_cache_lock:
+        _gpu_node_cache[key] = (present, now)
+    return present
+
+
+def _normalize_gpu_h3_graph(graph, describe=False, use_sage_attention=False):
     """Adapt RunningHub H3 graphs for the cloud GPU instance's newer ComfyUI."""
     out = {}
     for nid, node in graph.items():
@@ -4503,6 +4527,16 @@ def _normalize_gpu_h3_graph(graph, describe=False):
             continue
         cloned["inputs"] = inputs
         out[nid] = cloned
+    if not describe and use_sage_attention and "6" in out and "61" not in out:
+        out["61"] = {
+            "class_type": "MiniMaxH3MemoryEfficientSageAttentionPatch",
+            "inputs": {"model": ["6", 0]},
+        }
+        for node in out.values():
+            if node.get("class_type") == "MiniMaxH3FunControlNetApply":
+                inp = node.get("inputs") or {}
+                if inp.get("model") == ["6", 0]:
+                    inp["model"] = ["61", 0]
     return out
 
 
@@ -4737,7 +4771,10 @@ def gpu_run_h3_pose(job, jobdir, w):
     job["provider_status"] = "GPU_DESCRIBING"
     gpu_prepare_h3_prompt(job, w, comfy_url)
     _free_gpu_comfy_memory(comfy_url)
-    full_graph = _normalize_gpu_h3_graph(rh_build_h3_pose_graph(job, w), describe=False)
+    use_sage = _gpu_has_node(comfy_url, "MiniMaxH3MemoryEfficientSageAttentionPatch")
+    full_graph = _normalize_gpu_h3_graph(
+        rh_build_h3_pose_graph(job, w), describe=False, use_sage_attention=use_sage
+    )
     seg_graphs = _split_gpu_h3_segment_graphs(full_graph)
 
     def _pick_video_item(outputs):

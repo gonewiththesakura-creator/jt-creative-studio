@@ -496,9 +496,23 @@ def test_gpu_h3_split_runs_sequential_segments_and_frees_memory(tmp_path, monkey
         },
         "progress_pct": 0,
     }
-    full_graph = m._normalize_gpu_h3_graph(m.rh_build_h3_pose_graph(job, m.WORKFLOWS["h3_pose"]), describe=False)
+    full_graph_no_sage = m._normalize_gpu_h3_graph(
+        m.rh_build_h3_pose_graph(job, m.WORKFLOWS["h3_pose"]), describe=False, use_sage_attention=False
+    )
+    assert "61" not in full_graph_no_sage
+    assert full_graph_no_sage["103"]["inputs"]["model"] == ["6", 0]
+
+    full_graph = m._normalize_gpu_h3_graph(
+        m.rh_build_h3_pose_graph(job, m.WORKFLOWS["h3_pose"]), describe=False, use_sage_attention=True
+    )
+    assert full_graph["61"]["class_type"] == "MiniMaxH3MemoryEfficientSageAttentionPatch"
+    assert full_graph["61"]["inputs"]["model"] == ["6", 0]
+    assert full_graph["103"]["inputs"]["model"] == ["61", 0]
+    assert full_graph["203"]["inputs"]["model"] == ["61", 0]
+
     segs = m._split_gpu_h3_segment_graphs(full_graph)
     assert len(segs) == 2
+    assert "61" in segs[0] and "61" in segs[1]
     assert "10" not in segs[0] and "200" not in segs[0] and "211" not in segs[0]
     assert segs[0]["90"]["inputs"]["images"] == ["110", 0] and segs[0]["90"]["inputs"]["audio"] == ["100", 2]
     assert "10" not in segs[1] and "100" not in segs[1] and "211" not in segs[1]
@@ -509,6 +523,7 @@ def test_gpu_h3_split_runs_sequential_segments_and_frees_memory(tmp_path, monkey
     concat_calls = []
 
     monkeypatch.setattr(m, "_free_gpu_comfy_memory", lambda url: calls.append(("free", url)))
+    monkeypatch.setattr(m, "_gpu_has_node", lambda url, cls: cls == "MiniMaxH3MemoryEfficientSageAttentionPatch")
     monkeypatch.setattr(m, "gpu_prepare_h3_prompt", lambda j, w, url: j.update({"h3_prompt": "subject_definitions:\n<Picture 1> test\nsummary:\ntest\nretention_analysis:\ntest\ndetailed_description:\ntest"}))
 
     def fake_submit(payload, comfy_url=None):
