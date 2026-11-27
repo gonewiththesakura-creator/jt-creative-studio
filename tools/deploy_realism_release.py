@@ -3475,6 +3475,47 @@ def reviewed_gpu_video_h3_pose_patch(tested_commit, current_head):
         return False
 
 
+REVIEWED_SKETCH_REPRO_STYLE_COMMIT = "c690fec5d76c5c2d2a9b4776814e46efbd05e244"
+REVIEWED_SKETCH_REPRO_STYLE_RUNTIME_SHA256 = "7ed4c09c83fa1d78a64ce34771f7bc8b059792ffab88d63973ce1eab1d7f7720"
+REVIEWED_SKETCH_REPRO_STYLE_FRONTEND_SHA256 = "76b0cffed5f882cbcedeca77fb1b063005f95680bad888019bd77007a8604231"
+REVIEWED_SKETCH_REPRO_STYLE_RELEASE_PATHS_SHA256 = "cecaa3d1e20521fa5cb3dbc170173af667a1f46a3992aeee06f056561cf51321"
+
+
+def reviewed_sketch_repro_style_patch(tested_commit, current_head):
+    """Accept only the reviewed c690fec standalone sketch_repro style preset release."""
+    if (tested_commit != REVIEWED_AV1_UPLOAD_TESTED_COMMIT
+            or not re.fullmatch(r"[0-9a-f]{40}", str(current_head or ""))):
+        return False
+    try:
+        paths_digest = hashlib.sha256(
+            ("\n".join(sorted(RELEASE_RELATIVE_PATHS)) + "\n").encode("utf-8")
+        ).hexdigest()
+        if paths_digest != REVIEWED_SKETCH_REPRO_STYLE_RELEASE_PATHS_SHA256:
+            return False
+        if subprocess.run(
+                ["git", "merge-base", "--is-ancestor", REVIEWED_SKETCH_REPRO_STYLE_COMMIT, current_head],
+                cwd=BASE, capture_output=True).returncode:
+            return False
+        changed_paths = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "--no-renames",
+             REVIEWED_SKETCH_REPRO_STYLE_COMMIT, current_head, "--"], cwd=BASE,
+        ).decode("utf-8").split("\0")
+        if any(path and path not in ("tools/deploy_realism_release.py", "README.md")
+               and not path.startswith(("tests/", "docs/")) for path in changed_paths):
+            return False
+        if git_runtime_payload_sha256(current_head, files=NATIVE_RUNTIME_PAYLOAD_FILES) != REVIEWED_SKETCH_REPRO_STYLE_RUNTIME_SHA256:
+            return False
+        frontend = git_frontend_payload_files(current_head)
+        if git_runtime_payload_sha256(current_head, files=frontend) != REVIEWED_SKETCH_REPRO_STYLE_FRONTEND_SHA256:
+            return False
+        return subprocess.run(
+            ["git", "diff", "--quiet", REVIEWED_SKETCH_REPRO_STYLE_COMMIT, current_head,
+             "--", *RELEASE_RELATIVE_PATHS], cwd=BASE, capture_output=True,
+        ).returncode == 0
+    except Exception:
+        return False
+
+
 def validate_native_dreamapi_evidence():
     """Require reviewed native-media evidence for the exact current runtime bytes."""
     try:
@@ -3523,7 +3564,8 @@ def validate_native_dreamapi_evidence():
                                 or reviewed_creator_queue_batch3_patch(commit, current_head)
                                 or reviewed_creator_24h_preview_resilience_patch(commit, current_head)
                                 or reviewed_gpu_instance_and_original_styles_patch(commit, current_head)
-                                or reviewed_gpu_video_h3_pose_patch(commit, current_head))
+                                or reviewed_gpu_video_h3_pose_patch(commit, current_head)
+                                or reviewed_sketch_repro_style_patch(commit, current_head))
         if payload != {"format": "framed-v1", "files": list(NATIVE_RUNTIME_PAYLOAD_FILES), "sha256": expected} or not unchanged_generation:
             errors.append("native DreamAPI runtime payload drift")
         if subprocess.run(["git", "merge-base", "--is-ancestor", commit, current_head], cwd=BASE, capture_output=True).returncode:
@@ -3568,6 +3610,7 @@ def validate_native_dreamapi_evidence():
                           or reviewed_creator_24h_preview_resilience_patch(commit, current_head)
                           or reviewed_gpu_instance_and_original_styles_patch(commit, current_head)
                           or reviewed_gpu_video_h3_pose_patch(commit, current_head)
+                          or reviewed_sketch_repro_style_patch(commit, current_head)
                          or visual_only_frontend_change(commit, current_head)))
                     or subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *frontend_files],
                                       cwd=BASE, capture_output=True).returncode):
