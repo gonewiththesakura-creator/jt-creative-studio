@@ -242,6 +242,77 @@ function renderLoraSettings(form, params, state) {
 // Upload credentials remain on the server. This page transfers file chunks only
 // to its own authenticated API and resumes an interrupted finalization in place.
 const accountMediaUploads=new WeakMap();
+const UPLOAD_TOKEN_CACHE_KEY='jt_upload_token_cache_v1',UPLOAD_TOKEN_CACHE_TTL=20*60*60*1000,UPLOAD_TOKEN_CACHE_MAX=60;
+const mediaUploadTokenCache=new Map();
+let mediaTokenCacheHydrated=false;
+function hydrateUploadTokenCache(){
+  if(mediaTokenCacheHydrated)return;
+  mediaTokenCacheHydrated=true;
+  try{
+    const raw=sessionStorage.getItem(UPLOAD_TOKEN_CACHE_KEY);
+    if(!raw)return;
+    const rows=JSON.parse(raw),now=Date.now();
+    if(rows&&typeof rows==='object'){
+      for(const [k,v] of Object.entries(rows)){
+        if(v&&v.uploadToken&&Number(v.exp||0)>now)mediaUploadTokenCache.set(k,v);
+      }
+    }
+  }catch{}
+}
+function persistUploadTokenCache(){
+  try{
+    const now=Date.now();
+    for(const [k,v] of Array.from(mediaUploadTokenCache.entries())){
+      if(!v||Number(v.exp||0)<=now)mediaUploadTokenCache.delete(k);
+    }
+    while(mediaUploadTokenCache.size>UPLOAD_TOKEN_CACHE_MAX){
+      const first=mediaUploadTokenCache.keys().next().value;
+      if(first===undefined)break;
+      mediaUploadTokenCache.delete(first);
+    }
+    sessionStorage.setItem(UPLOAD_TOKEN_CACHE_KEY,JSON.stringify(Object.fromEntries(mediaUploadTokenCache)));
+  }catch{}
+}
+function mediaFileSignature(file){
+  if(!file)return'';
+  return [String(file.name||''),Number(file.size||0),Number(file.lastModified||0)].join('|');
+}
+function uploadCacheKey(file,workflow,inputKey,backend){
+  return [String(workflow||''),String(inputKey||''),String(backend||'cloud'),mediaFileSignature(file)].join('|');
+}
+function getCachedUploadToken(file,workflow,inputKey,backend){
+  if(!file||!workflow||!inputKey)return null;
+  hydrateUploadTokenCache();
+  const key=uploadCacheKey(file,workflow,inputKey,backend),row=mediaUploadTokenCache.get(key);
+  if(!row)return null;
+  if(!row.uploadToken||Number(row.exp||0)<=Date.now()){
+    mediaUploadTokenCache.delete(key);persistUploadTokenCache();return null;
+  }
+  return {uploadToken:row.uploadToken,filename:file.name,cached:true};
+}
+function setCachedUploadToken(file,workflow,inputKey,backend,result){
+  if(!file||!workflow||!inputKey||!result?.uploadToken)return;
+  hydrateUploadTokenCache();
+  const key=uploadCacheKey(file,workflow,inputKey,backend);
+  mediaUploadTokenCache.delete(key);
+  mediaUploadTokenCache.set(key,{uploadToken:result.uploadToken,filename:file.name,workflow:String(workflow),inputKey:String(inputKey),backend:String(backend||'cloud'),exp:Date.now()+UPLOAD_TOKEN_CACHE_TTL});
+  persistUploadTokenCache();
+}
+function invalidateUploadTokenCache(filterFn){
+  hydrateUploadTokenCache();
+  if(typeof filterFn!=='function'){mediaUploadTokenCache.clear();}
+  else{
+    for(const [k,v] of Array.from(mediaUploadTokenCache.entries())){
+      if(filterFn(v,k))mediaUploadTokenCache.delete(k);
+    }
+  }
+  persistUploadTokenCache();
+}
+if(typeof window!=='undefined'&&!window._jtUploadCacheListeners){
+  window._jtUploadCacheListeners=true;
+  window.addEventListener('jt:media-clear',()=>invalidateUploadTokenCache());
+  window.addEventListener('jt:gpu-config-changed',()=>invalidateUploadTokenCache(e=>e?.backend==='gpu'));
+}
 async function tryDirectGpuUpload(workflow,inputKey,file,onProgress){
   try{
     const ticket=await api('/api/gpu-direct-upload-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workflow,input_key:inputKey,filename:file.name,size:file.size}),signal:AbortSignal.timeout(10000)});
@@ -263,8 +334,10 @@ async function tryDirectGpuUpload(workflow,inputKey,file,onProgress){
   }catch{return null}
 }
 async function sendAccountMediaFile(url,file,onProgress){
-  const query=new URL(url,location.origin).searchParams,backend=query.get('backend'),scope=[query.get('workflow'),query.get('input_key'),backend||'cloud'].join(':');
-  if(backend==='gpu'){const direct=await tryDirectGpuUpload(query.get('workflow'),query.get('input_key'),file,onProgress);if(direct?.uploadToken)return direct}
+  const query=new URL(url,location.origin).searchParams,workflow=query.get('workflow'),inputKey=query.get('input_key'),backend=query.get('backend')||'cloud',scope=[workflow,inputKey,backend].join(':');
+  const cached=getCachedUploadToken(file,workflow,inputKey,backend);
+  if(cached){onProgress(100);return cached}
+  if(backend==='gpu'){const direct=await tryDirectGpuUpload(workflow,inputKey,file,onProgress);if(direct?.uploadToken){setCachedUploadToken(file,workflow,inputKey,backend,direct);return direct}}
   let uploads=accountMediaUploads.get(file);if(!uploads){uploads=new Map();accountMediaUploads.set(file,uploads)}
   let upload=uploads.get(scope);
   if(!upload){
@@ -285,7 +358,7 @@ async function sendAccountMediaFile(url,file,onProgress){
     const deadline=Date.now()+240000;
     while(Date.now()<deadline){
       const result=await api('/api/upload-finish',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({upload_id:upload.id}),signal:AbortSignal.timeout(20000)});
-      if(result.uploadToken)return result;
+      if(result.uploadToken){setCachedUploadToken(file,workflow,inputKey,backend,result);return result}
       if(result.status==='error'){uploads.delete(scope);throw Error(result.error||'文件接收失败，请点击继续上传重试')}
       if(result.status!=='processing')throw Error('上传结果尚未确认，请点击继续上传核对');
       await new Promise(resolve=>setTimeout(resolve,1200));
@@ -297,7 +370,7 @@ async function sendAccountMediaFile(url,file,onProgress){
 function publicMessage(value){return String(value||'').replace(/https?:\/\/[^\s]+/gi,'云端服务')}
 const api=async(path,opt={})=>{const r=await fetch(path,opt);let d={};try{d=await r.json()}catch{}if(!r.ok){const error=new Error(publicMessage(d.error)||('HTTP '+r.status));error.data=d;error.status=r.status;throw error}return d};
 let WFS=[],cur=null,genRunning=false,renderVersion=0;const pendingVideoSubmitKey='jt-pending-video-submit',mediaStateByWorkflow=new Map(),MAX_VIDEO_UPLOAD_BYTES=60*1024*1024;
-function ensureMediaState(workflowId){if(!mediaStateByWorkflow.has(workflowId))mediaStateByWorkflow.set(workflowId,{tokens:{},names:{},uploadIds:{},previewUrls:{},files:{},uploading:{},expired:{},thumbnails:{},backend:'cloud'});return mediaStateByWorkflow.get(workflowId)}
+function ensureMediaState(workflowId){if(!mediaStateByWorkflow.has(workflowId))mediaStateByWorkflow.set(workflowId,{tokens:{},names:{},tokensByBackend:{cloud:{},gpu:{}},namesByBackend:{cloud:{},gpu:{}},uploadIds:{},previewUrls:{},files:{},uploading:{},expired:{},thumbnails:{},backend:'cloud'});return mediaStateByWorkflow.get(workflowId)}
 function supportsGpuVideo(workflow){return workflow?.id==='h3_pose'}
 function videoBackendOf(workflow,state){return supportsGpuVideo(workflow)&&state?.backend==='gpu'?'gpu':'cloud'}
 function syncVideoGenButton(){const label=document.querySelector('#genBtn span:last-child');if(label)label.textContent=(cur&&supportsGpuVideo(cur)&&videoBackendOf(cur,ensureMediaState(cur.id))==='gpu')?'⚡ 云实例生成':'生成视频'}
@@ -359,17 +432,31 @@ function renderForm(){const f=document.getElementById('wfForm'),workflow=cur,ver
       const button=document.createElement('button');button.type='button';button.dataset.videoBackend=id;button.textContent=label;
       button.classList.toggle('active',activeBackend===id);button.setAttribute('aria-pressed',String(activeBackend===id));
       button.onclick=()=>{
-        if((state.backend||'cloud')===id)return;
+        const prevBackend=videoBackendOf(workflow,state);
+        if(prevBackend===id)return;
+        state.tokensByBackend??={cloud:{},gpu:{}};state.namesByBackend??={cloud:{},gpu:{}};
+        state.tokensByBackend[prevBackend]={...state.tokens};state.namesByBackend[prevBackend]={...state.names};
         state.backend=id;syncVideoGenButton();
         box.querySelectorAll('button[data-video-backend]').forEach(el=>{const active=el.dataset.videoBackend===id;el.classList.toggle('active',active);el.setAttribute('aria-pressed',String(active))});
-        let cleared=false;
+        let cleared=false,reused=0,uploading=0;
         for(const [key,m] of Object.entries(workflow.rh_media||{})){
           state.uploadIds[key]=(state.uploadIds[key]||0)+1;delete state.uploading[key];
-          if(state.files[key]){const drop=f.querySelector('.drop[data-media-key="'+key+'"]');if(drop)uploadMedia(key,m,state.files[key],drop,workflow,version,state)}
-          else if(state.tokens[key]){cleared=true;delete state.tokens[key];delete state.names[key];delete state.thumbnails?.[key];const drop=f.querySelector('.drop[data-media-key="'+key+'"]');if(drop){drop.classList.remove('has-file');const fn=drop.querySelector('.fn');if(fn)fn.textContent='已切换通道，请重新上传素材'}}
+          const drop=f.querySelector('.drop[data-media-key="'+key+'"]');
+          const file=state.files[key];
+          const cachedTok=(state.tokensByBackend[id]||{})[key]||(file&&typeof getCachedUploadToken==='function'?getCachedUploadToken(file,workflow.id,key,id)?.uploadToken:'');
+          if(cachedTok){
+            const fname=(file?.name)||(state.namesByBackend[id]||{})[key]||state.names[key]||'已上传素材';
+            state.tokens[key]=cachedTok;state.names[key]=fname;state.tokensByBackend[id][key]=cachedTok;state.namesByBackend[id][key]=fname;reused++;
+            if(drop){drop.classList.remove('is-expired');drop.classList.add('has-file');drop.querySelector('.upload-retry')?.remove();const fn=drop.querySelector('.fn');if(fn)fn.textContent='✓ '+fname+' 已缓存复用'}
+          }else if(file){
+            uploading++;if(drop)uploadMedia(key,m,file,drop,workflow,version,state);
+          }else if(state.tokens[key]){
+            cleared=true;delete state.tokens[key];delete state.names[key];delete state.thumbnails?.[key];
+            if(drop){drop.classList.remove('has-file');const fn=drop.querySelector('.fn');if(fn)fn.textContent='已切换通道，请重新上传素材'}
+          }
         }
         const st=document.getElementById('genStatus');
-        if(st)st.textContent=cleared?'已切换生成通道，请重新上传素材':'已切换为'+(id==='gpu'?'⚡ 云实例（免积分）':'☁ 云端');
+        if(st)st.textContent=cleared?'已切换生成通道，请重新上传素材':'已切换为'+(id==='gpu'?'⚡ 云实例（免积分）':'☁ 云端')+(reused&&!uploading?'（已复用缓存素材）':'');
       };
       box.append(button);
     }
@@ -380,7 +467,7 @@ function renderForm(){const f=document.getElementById('wfForm'),workflow=cur,ver
   media.forEach(([key,m])=>{const lab=document.createElement('label');lab.textContent=m.label+(m.required?'（必传）':'（可选）');f.appendChild(lab);
     const drop=document.createElement('div'),copy=document.createElement('span'),fn=document.createElement('div'),inp=document.createElement('input');drop.className='drop';drop.tabIndex=0;drop.setAttribute('role','button');drop.setAttribute('aria-label','选择或拖入'+String(m.label||'素材'));drop.dataset.mediaKey=key;drop.dataset.mediaType=isVideoType(m.type)?'video':'image';copy.className='upload-heading';const icon=document.createElement('span'),formats=document.createElement('span');icon.className='upload-kind-icon';icon.setAttribute('aria-hidden','true');icon.textContent=isVideoType(m.type)?'▶':'▧';copy.textContent=isVideoType(m.type)?'上传'+String(m.label||'视频'):'上传'+String(m.label||'参考图');formats.className='upload-formats';formats.textContent=isVideoType(m.type)?'点击或拖入视频 · MP4 / MOV / WebM 等':'点击或拖入图片 · JPG / PNG / WebP';fn.className='fn';fn.setAttribute('aria-live','polite');inp.type='file';inp.hidden=true;inp.accept=mediaAccept(m.type);drop.append(icon,copy,formats,fn,inp);if(state.tokens[key]){drop.classList.add('has-file');fn.textContent='✓ '+state.names[key]+' 已上传'}else if(state.expired?.[key]){drop.classList.add('is-expired');fn.textContent='✗ '+(typeof state.expired[key]==='string'&&state.expired[key]?state.expired[key]+' · ':'')+'原素材已过期，请重新上传'}const accept=file=>{if(!file)return;const error=validateSelectedMedia(file,m);if(error){fn.textContent='✗ '+error;return}uploadMedia(key,m,file,drop,workflow,version,state)};drop.onclick=event=>{if(event.target!==inp)inp.click()};drop.onkeydown=event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();inp.click()}};drop.ondragover=event=>{event.preventDefault();drop.classList.add('is-dragging')};drop.ondragleave=()=>drop.classList.remove('is-dragging');drop.ondrop=event=>{event.preventDefault();drop.classList.remove('is-dragging');accept(event.dataTransfer?.files?.[0])};inp.onchange=()=>{accept(inp.files[0]);inp.value=''};
     if(state.files[key]){replaceLocalMediaPreview(key,m,state.files[key],drop,state);if(!state.tokens[key])fn.textContent=state.files[key].name+' · 尚未上传成功，请重新选择重试'}else if(state.tokens[key]&&state.thumbnails?.[key]){const preview=document.createElement('img');preview.className='local-media-preview';preview.src=state.thumbnails[key];preview.alt='已上传的'+String(m.label||'素材');preview.onerror=()=>preview.remove();drop.append(preview)}if(state.uploading[key])fn.textContent='上传中…';
-    const trigger=document.createElement('button'),remove=document.createElement('button');trigger.type=remove.type='button';trigger.className='upload-trigger';trigger.append(icon,copy);drop.prepend(trigger);trigger.onclick=event=>{event.stopPropagation();inp.click()};remove.className='media-remove';remove.title='删除已选择素材';remove.setAttribute('aria-label','删除'+String(m.label||'素材'));remove.hidden=!state.files[key]&&!state.tokens[key]&&!state.expired?.[key];remove.onclick=event=>{event.stopPropagation();state.uploadIds[key]=(state.uploadIds[key]||0)+1;delete state.tokens[key];delete state.names[key];delete state.files[key];delete state.uploading[key];delete state.expired?.[key];delete state.thumbnails?.[key];revokeLocalMediaPreview(key,state);drop.querySelector('.local-media-preview')?.remove();drop.querySelector('.upload-retry')?.remove();drop.classList.remove('has-file','is-expired');fn.textContent='';remove.hidden=true;if(key==='source_video'){delete state.durationSelection;const note=document.getElementById('durationAutoNote');if(note)note.textContent='选择视频后自动读取时长，可手动修改'}};drop.append(remove);
+    const trigger=document.createElement('button'),remove=document.createElement('button');trigger.type=remove.type='button';trigger.className='upload-trigger';trigger.append(icon,copy);drop.prepend(trigger);trigger.onclick=event=>{event.stopPropagation();inp.click()};remove.className='media-remove';remove.title='删除已选择素材';remove.setAttribute('aria-label','删除'+String(m.label||'素材'));remove.hidden=!state.files[key]&&!state.tokens[key]&&!state.expired?.[key];remove.onclick=event=>{event.stopPropagation();state.uploadIds[key]=(state.uploadIds[key]||0)+1;delete state.tokens[key];delete state.names[key];delete state.tokensByBackend?.cloud?.[key];delete state.tokensByBackend?.gpu?.[key];delete state.namesByBackend?.cloud?.[key];delete state.namesByBackend?.gpu?.[key];delete state.files[key];delete state.uploading[key];delete state.expired?.[key];delete state.thumbnails?.[key];revokeLocalMediaPreview(key,state);drop.querySelector('.local-media-preview')?.remove();drop.querySelector('.upload-retry')?.remove();drop.classList.remove('has-file','is-expired');fn.textContent='';remove.hidden=true;if(key==='source_video'){delete state.durationSelection;const note=document.getElementById('durationAutoNote');if(note)note.textContent='选择视频后自动读取时长，可手动修改'}};drop.append(remove);
     drop.onclick=event=>{if(event.target!==inp&&!event.target.closest('video,button'))inp.click()};drop.onkeydown=event=>{if(event.target===drop&&(event.key==='Enter'||event.key===' ')){event.preventDefault();inp.click()}};f.appendChild(drop)});
   const params=Object.entries(cur.rh_params||{});
   f.querySelectorAll('.drop').forEach(drop=>{if(workflow.rh_media[drop.dataset.mediaKey].type!=='image')return;const hint=document.createElement('button');hint.type='button';hint.className='paste-target';hint.textContent='粘贴到这里（Ctrl＋V）';hint.onclick=event=>{event.stopPropagation();drop.focus()};drop.append(hint)});
@@ -397,7 +484,7 @@ function renderForm(){const f=document.getElementById('wfForm'),workflow=cur,ver
   installVideoCompactForm(f,workflow,state);
   (cur.fixed_features||[]).forEach(text=>{const note=document.createElement('div');note.className='note unavailable';note.textContent=text;f.appendChild(note)})}
 function sendMediaFile(url,file,onProgress){return new Promise((resolve,reject)=>{const request=new XMLHttpRequest();request.open('POST',url);request.timeout=600000;request.setRequestHeader('Content-Type','application/octet-stream');request.upload.onprogress=event=>{if(event.lengthComputable)onProgress(Math.round(event.loaded/event.total*100))};request.onload=()=>{let data={};try{data=JSON.parse(request.responseText)}catch{}if(request.status>=200&&request.status<300&&data.uploadToken)resolve(data);else reject(new Error(data.error||'上传服务返回错误（'+request.status+'）'))};request.onerror=()=>reject(new Error('网络连接中断，请重新选择文件重试'));request.ontimeout=()=>reject(new Error('上传超时，请检查网络或压缩文件后重试'));request.send(file)})}
-async function uploadMedia(key,m,file,drop,workflow,version,state){const fnEl=drop.querySelector('.fn'),error=validateSelectedMedia(file,m);if(error){fnEl.textContent='✗ '+error;return}const uploadId=(state.uploadIds[key]||0)+1;state.uploadIds[key]=uploadId;state.uploading[key]=true;drop.querySelector('.upload-retry')?.remove();delete state.tokens[key];delete state.names[key];delete state.expired?.[key];delete state.thumbnails?.[key];replaceLocalMediaPreview(key,m,file,drop,state);fnEl.textContent='上传中…';drop.classList.remove('has-file','is-expired');try{const uploadParams={workflow:workflow.id,input_key:key,filename:file.name};if(videoBackendOf(workflow,state)==='gpu')uploadParams.backend='gpu';const query=new URLSearchParams(uploadParams);const r=await sendResumableMediaFile('/api/upload?'+query,file,percent=>{if(state.uploadIds[key]!==uploadId)return;const activeDrop=currentMediaDrop(workflow.id,key,version,drop);if(activeDrop)activeDrop.querySelector('.fn').textContent=percent<100?'上传中 '+percent+'%':'文件已传完，云端接收中…'});if(state.uploadIds[key]!==uploadId)return;state.tokens[key]=r.uploadToken;state.names[key]=file.name;const activeDrop=currentMediaDrop(workflow.id,key,version,drop);if(activeDrop){activeDrop.classList.add('has-file');activeDrop.querySelector('.fn').textContent='✓ '+file.name+' 已上传'}}catch(e){if(state.uploadIds[key]!==uploadId)return;delete state.tokens[key];delete state.names[key];const activeDrop=currentMediaDrop(workflow.id,key,version,drop);if(activeDrop){activeDrop.classList.remove('has-file');activeDrop.querySelector('.fn').textContent='✗ 上传暂未完成：'+publicMessage(e.message);const retry=document.createElement('button');retry.type='button';retry.className='upload-retry';retry.textContent='继续上传';retry.onclick=event=>{event.stopPropagation();uploadMedia(key,m,file,activeDrop,workflow,renderVersion,state)};activeDrop.append(retry)}}finally{if(state.uploadIds[key]===uploadId)delete state.uploading[key]}}
+async function uploadMedia(key,m,file,drop,workflow,version,state){const fnEl=drop.querySelector('.fn'),error=validateSelectedMedia(file,m);if(error){fnEl.textContent='✗ '+error;return}const backend=videoBackendOf(workflow,state);state.tokensByBackend??={cloud:{},gpu:{}};state.namesByBackend??={cloud:{},gpu:{}};const cached=typeof getCachedUploadToken==='function'?getCachedUploadToken(file,workflow.id,key,backend):null;const uploadId=(state.uploadIds[key]||0)+1;state.uploadIds[key]=uploadId;drop.querySelector('.upload-retry')?.remove();delete state.expired?.[key];delete state.thumbnails?.[key];replaceLocalMediaPreview(key,m,file,drop,state);if(cached){state.tokens[key]=cached.uploadToken;state.names[key]=file.name;state.tokensByBackend[backend][key]=cached.uploadToken;state.namesByBackend[backend][key]=file.name;drop.classList.remove('is-expired');drop.classList.add('has-file');fnEl.textContent='✓ '+file.name+' 已缓存秒传';return}state.uploading[key]=true;delete state.tokens[key];delete state.names[key];fnEl.textContent='上传中…';drop.classList.remove('has-file','is-expired');try{const uploadParams={workflow:workflow.id,input_key:key,filename:file.name};if(backend==='gpu')uploadParams.backend='gpu';const query=new URLSearchParams(uploadParams);const r=await sendResumableMediaFile('/api/upload?'+query,file,percent=>{if(state.uploadIds[key]!==uploadId)return;const activeDrop=currentMediaDrop(workflow.id,key,version,drop);if(activeDrop)activeDrop.querySelector('.fn').textContent=percent<100?'上传中 '+percent+'%':'文件已传完，云端接收中…'});if(state.uploadIds[key]!==uploadId)return;state.tokens[key]=r.uploadToken;state.names[key]=file.name;state.tokensByBackend[backend][key]=r.uploadToken;state.namesByBackend[backend][key]=file.name;const activeDrop=currentMediaDrop(workflow.id,key,version,drop);if(activeDrop){activeDrop.classList.add('has-file');activeDrop.querySelector('.fn').textContent='✓ '+file.name+(r.cached?' 已缓存秒传':' 已上传')}}catch(e){if(state.uploadIds[key]!==uploadId)return;delete state.tokens[key];delete state.names[key];const activeDrop=currentMediaDrop(workflow.id,key,version,drop);if(activeDrop){activeDrop.classList.remove('has-file');activeDrop.querySelector('.fn').textContent='✗ 上传暂未完成：'+publicMessage(e.message);const retry=document.createElement('button');retry.type='button';retry.className='upload-retry';retry.textContent='继续上传';retry.onclick=event=>{event.stopPropagation();uploadMedia(key,m,file,activeDrop,workflow,renderVersion,state)};activeDrop.append(retry)}}finally{if(state.uploadIds[key]===uploadId)delete state.uploading[key]}}
 function currentMediaDrop(workflowId,key,version,original){if(cur?.id!==workflowId)return null;if(version===renderVersion&&original.isConnected)return original;return Array.from(document.querySelectorAll('.drop')).find(item=>item.dataset.mediaKey===key)||null}
 async function sendResumableMediaFile(url,file,onProgress){
   return sendAccountMediaFile(url,file,onProgress);
@@ -585,7 +672,7 @@ async function generate(){
     localStorage.removeItem(pendingVideoSubmitKey);if(!r.job_id)throw new Error(r.error||'提交失败');
     addTaskCard(r.job_id,workflow.name);persistTaskThumbnails(r.job_id,submittedFiles,workflow);
     st.textContent='✓ 已提交，任务 '+r.job_id+' 在下方队列中';pollTask(r.job_id);
-  }catch(e){const definitiveRejection=e.status>=400&&e.status<500;if(definitiveRejection)localStorage.removeItem(pendingVideoSubmitKey);st.textContent='✗ '+e.message+(definitiveRejection?'':'；网络不明时再次点击会复用请求号')}
+  }catch(e){const definitiveRejection=e.status>=400&&e.status<500;if(definitiveRejection){localStorage.removeItem(pendingVideoSubmitKey);if((e.status===400||e.status===410)&&typeof invalidateUploadTokenCache==='function'){const b=videoBackendOf(workflow,state);invalidateUploadTokenCache(x=>x?.workflow===workflow.id&&x?.backend===b);if(state.tokensByBackend?.[b])state.tokensByBackend[b]={}}}st.textContent='✗ '+e.message+(definitiveRejection?'':'；网络不明时再次点击会复用请求号')}
   finally{genRunning=false;btn.classList.remove('is-loading');btn.disabled=false}
 }
 let historyVersion=0;

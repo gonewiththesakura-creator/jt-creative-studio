@@ -7,20 +7,20 @@
       "title": "JT 灵感工作台"
     },
     "/realism": {
-      "module": "/static/assets/realism.d4f7cd2b4645.js",
+      "module": "/static/assets/realism.e17107c37b9a.js",
       "markup": "/static/assets/realism.13623ab5cda4.html",
       "css": "/static/assets/realism.9634e3a6bad9.css",
       "title": "图片编辑 · JT 灵感工作台"
     },
     "/video": {
-      "module": "/static/assets/video.219157219e58.js",
+      "module": "/static/assets/video.dfadb445fca8.js",
       "markup": "/static/assets/video.a5d157143d0b.html",
       "css": "/static/assets/video.c8605cf043e9.css",
       "title": "JT 视频工作台"
     }
   },
   "singularity": "/static/assets/workbench.f3dbbfb611a2.js",
-  "main": "/static/assets/main.505294c2ce17.js",
+  "main": "/static/assets/main.eb4e1a7a253f.js",
   "assets": [
     "/static/assets/CopyShader.a33057d5ac91.js",
     "/static/assets/EffectComposer.88857d0d9347.js",
@@ -42,7 +42,7 @@
     "/static/assets/index.be83ebf03cc1.js",
     "/static/assets/index.f335126e0a17.css",
     "/static/assets/login-scene.659131d536e8.js",
-    "/static/assets/main.505294c2ce17.js",
+    "/static/assets/main.eb4e1a7a253f.js",
     "/static/assets/media-actions.4bae07f8db05.js",
     "/static/assets/membership-admin.fcadc3c8339e.js",
     "/static/assets/page-scope.1f365ea92111.js",
@@ -78,7 +78,7 @@
     "/static/assets/preview.f3423c1c4545.webp",
     "/static/assets/realism.13623ab5cda4.html",
     "/static/assets/realism.9634e3a6bad9.css",
-    "/static/assets/realism.d4f7cd2b4645.js",
+    "/static/assets/realism.e17107c37b9a.js",
     "/static/assets/retired-upload-storage.04c0ee0da954.js",
     "/static/assets/router.41e204aedabd.js",
     "/static/assets/shaders.7ff4fe47bac2.js",
@@ -95,9 +95,9 @@
     "/static/assets/three-LICENSE.8b378ebe60e2.txt",
     "/static/assets/three-core.9edde002b066.js",
     "/static/assets/three-module.71e909ad3fc6.js",
-    "/static/assets/video.219157219e58.js",
     "/static/assets/video.a5d157143d0b.html",
     "/static/assets/video.c8605cf043e9.css",
+    "/static/assets/video.dfadb445fca8.js",
     "/static/assets/workbench.f3dbbfb611a2.js"
   ]
 }

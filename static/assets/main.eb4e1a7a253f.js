@@ -122,6 +122,7 @@ function openGpuConfigDialog(refreshStatus){
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw Error(d.error||'重置失败');
     syncFromConfig(d.config||{});
+    window.dispatchEvent(new CustomEvent('jt:gpu-config-changed'));
     el('gpuTestResult').hidden=true;
     toast('已恢复默认隧道配置');
     refreshStatus(false);
@@ -146,6 +147,7 @@ function openGpuConfigDialog(refreshStatus){
     const d=await r.json().catch(()=>({}));
     if(!r.ok)throw Error(d.error||'保存失败');
     syncFromConfig(d.config||{});
+    window.dispatchEvent(new CustomEvent('jt:gpu-config-changed'));
     toast('云实例连接已更新并立即生效');
     refreshStatus(false);
    }catch(err){toast(err.message||'保存失败',true)}
