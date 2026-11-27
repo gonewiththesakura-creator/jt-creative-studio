@@ -472,3 +472,112 @@ def test_qwen21_gpu_workflow_t2i_i2i_and_health(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_admin_gpu_config_modal_endpoints_security_and_probe(tmp_path, monkeypatch):
+    import pytest
+    m = _load_server()
+    cfg_file = tmp_path / "gpu_instance_config.json"
+    monkeypatch.setattr(m, "GPU_CONFIG_FILE", cfg_file)
+    monkeypatch.setattr(m, "_gpu_runtime_config", {})
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+    monkeypatch.setattr(m, "GPU_DIRECT_UPLOAD_URL", "")
+    monkeypatch.setattr(m._membership, "enabled", True)
+    monkeypatch.setattr(m._membership, "guard", lambda handler, path, write=False: False)
+
+    def fake_session(handler):
+        hdr = handler.headers.get("Cookie", "")
+        if "admin-sess" in hdr:
+            return {"user": {"id": "u-admin", "is_admin": True}}
+        return {"user": {"id": "u-user", "is_admin": False}}
+
+    monkeypatch.setattr(m._membership, "session", fake_session)
+    monkeypatch.setattr(m._membership, "owner_key", lambda handler: "gpu-admin-cfg-session-1")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def req(method, path, body=None, is_admin=True):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        cookie = "jt_session=" + m._encode_session_cookie("admin-sess-000000123456" if is_admin else "normal-user-000123456")
+        hdrs = {"Cookie": cookie + ("; role=admin-sess" if is_admin else "; role=user-sess")}
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        if raw is not None:
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Length"] = str(len(raw))
+        conn.request(method, path, raw, hdrs)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    try:
+        # Non-admin receives 403 on all GPU config endpoints
+        assert req("GET", "/api/admin/gpu-config", is_admin=False)[0] == 403
+        assert req("POST", "/api/admin/gpu-config", {"comfy_url": "https://pod.example.com"}, is_admin=False)[0] == 403
+        assert req("POST", "/api/admin/gpu-config/test", {"comfy_url": "https://pod.example.com"}, is_admin=False)[0] == 403
+
+        # SSRF private/metadata URLs rejected, http://127.0.0.1:8198 accepted
+        assert req("POST", "/api/admin/gpu-config", {"comfy_url": "http://169.254.169.254/latest"})[0] == 400
+        assert req("POST", "/api/admin/gpu-config", {"comfy_url": "https://10.0.0.1:8188"})[0] == 400
+        assert req("POST", "/api/admin/gpu-config", {"comfy_url": "http://example.com"})[0] == 400
+        st_loop, d_loop = req("POST", "/api/admin/gpu-config", {"comfy_url": "http://127.0.0.1:8198/"})
+        assert st_loop == 200 and d_loop["config"]["effective_url"] == "http://127.0.0.1:8198"
+
+        # One-shot paste "token-----https://..." auto-splits and masks token in GET
+        orig_getaddrinfo = m.socket.getaddrinfo
+        def fake_getaddrinfo(host, port, *a, **k):
+            if host in ("127.0.0.1", "localhost"):
+                return orig_getaddrinfo(host, port, *a, **k)
+            return [(m.socket.AF_INET, m.socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))]
+        monkeypatch.setattr(m.socket, "getaddrinfo", fake_getaddrinfo)
+        raw_tok = "e253b840-71fd-5484-8b9a-eabcc8b98b9d"
+        st_save, d_save = req("POST", "/api/admin/gpu-config", {
+            "comfy_url": f"  {raw_tok}-----https://8188-test.compshare.example/  ",
+            "direct_upload_enabled": True,
+        })
+        assert st_save == 200
+        assert d_save["config"]["effective_url"] == "https://8188-test.compshare.example"
+        assert d_save["config"]["direct_upload_url"] == "https://8188-test.compshare.example"
+        assert d_save["config"]["has_token"] is True
+        assert raw_tok not in json.dumps(d_save)
+        assert m._effective_gpu_comfy_url() == "https://8188-test.compshare.example"
+        assert m._effective_gpu_token() == raw_tok
+        assert m._gpu_auth_headers("https://8188-test.compshare.example/system_stats") == {"Authorization": f"Bearer {raw_tok}"}
+
+        st_get, d_get = req("GET", "/api/admin/gpu-config")
+        assert st_get == 200 and d_get["token_preview"] == "e253...8b9d" and raw_tok not in json.dumps(d_get)
+
+        # Mock live probe endpoint (/test)
+        class FakeResp:
+            def __init__(self, payload, headers=None):
+                self._b = json.dumps(payload).encode("utf-8")
+                self.headers = headers or {}
+            def read(self): return self._b
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def fake_urlopen(request, data, timeout):
+            u = request.full_url if hasattr(request, "full_url") else str(request)
+            if u.endswith("/system_stats"):
+                assert request.headers.get("Authorization") == f"Bearer {raw_tok}"
+                return FakeResp({
+                    "system": {"comfyui_version": "0.46.0", "ram_free": 20 * 1024**3, "ram_total": 32 * 1024**3},
+                    "devices": [{"name": "NVIDIA L40S", "vram_free": 44 * 1024**3, "vram_total": 48 * 1024**3}],
+                })
+            return FakeResp({}, headers={"Access-Control-Allow-Origin": "https://studio.dreamapi.club"})
+
+        monkeypatch.setattr(m, "_urlopen_bounded", fake_urlopen)
+        st_t, d_t = req("POST", "/api/admin/gpu-config/test", {"comfy_url": "https://8188-test.compshare.example"})
+        assert st_t == 200 and d_t["ok"] is True
+        assert d_t["gpu_name"] == "NVIDIA L40S" and d_t["cors_ok"] is True and d_t["comfy_version"] == "0.46.0"
+
+        # Reset falls back to env GPU_COMFY_URL
+        st_rst, d_rst = req("POST", "/api/admin/gpu-config", {"action": "reset"})
+        assert st_rst == 200 and d_rst["config"]["source"] == "env"
+        assert m._effective_gpu_comfy_url() == "http://127.0.0.1:28198"
+        assert not cfg_file.exists()
+    finally:
+        srv.shutdown()
+        srv.server_close()

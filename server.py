@@ -44,6 +44,9 @@ FAVORITES_DIR = DATA_DIR / "favorites"; FAVORITES_DIR.mkdir(exist_ok=True)
 FAVORITES_FILE = DATA_DIR / "favorites.json"
 UPLOAD_CAPABILITIES_FILE = DATA_DIR / "upload_capabilities.json"
 UPLOAD_USAGE_FILE = DATA_DIR / "upload_usage.json"
+GPU_CONFIG_FILE = DATA_DIR / "gpu_instance_config.json"
+_gpu_config_lock = threading.Lock()
+_gpu_runtime_config = {}
 
 # RunningHub API 适配
 RH_BASE = "https://www.runninghub.ai/openapi/v2"
@@ -269,9 +272,229 @@ def local_lora_name(name):
     return "Anima_JT\\" + pathlib.PurePath(str(name)).name
 
 
+def _parse_gpu_paste(raw_url, raw_token=""):
+    """Parse pasted GPU URL, supporting one-shot 'token-----https://...' paste."""
+    url_text = str(raw_url or "").strip()
+    token_text = str(raw_token or "").strip()
+    if "-----" in url_text:
+        left, right = url_text.split("-----", 1)
+        left = left.strip()
+        right = right.strip()
+        if right.startswith(("https://", "http://")):
+            url_text = right
+            if not token_text and left:
+                token_text = left
+    return url_text.rstrip("/"), token_text
+
+
+def _validate_gpu_url(raw_url):
+    """Validate GPU ComfyUI URL: allow public https:// or explicit loopback http://127.0.0.1:<port>."""
+    text = str(raw_url or "").strip().rstrip("/")
+    if not text:
+        return None, "请输入云实例地址"
+    try:
+        parsed = urllib.parse.urlparse(text)
+    except Exception:
+        return None, "地址格式无效"
+    if parsed.scheme not in ("https", "http"):
+        return None, "仅支持 https:// 公网实例地址或 http://127.0.0.1:<端口> 本地隧道"
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None, "地址不能包含认证信息、查询参数或锚点"
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return None, "地址缺少主机名"
+    try:
+        port = parsed.port
+    except ValueError:
+        return None, "端口号无效"
+    if parsed.scheme == "http":
+        if host != "127.0.0.1" or not port or not (1024 <= port <= 65535):
+            return None, "http:// 仅允许本机隧道 http://127.0.0.1:<端口>，公网实例请使用 https://"
+        return f"http://127.0.0.1:{port}", None
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return None, "不允许指向本机或内网域名"
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+            return None, "不允许指向内网、保留或元数据 IP 地址"
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, port or 443, type=socket.SOCK_STREAM)
+            for info in infos:
+                addr = info[4][0]
+                ip = ipaddress.ip_address(addr)
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+                    return None, "该域名解析到了内网或保留 IP，已拒绝"
+        except OSError:
+            pass
+    norm_path = parsed.path.rstrip("/")
+    netloc = f"{host}:{port}" if port else host
+    return f"https://{netloc}{norm_path}", None
+
+
+def _load_gpu_runtime_config():
+    global _gpu_runtime_config
+    with _gpu_config_lock:
+        if not GPU_CONFIG_FILE.is_file():
+            _gpu_runtime_config = {}
+            return
+        try:
+            data = json.loads(GPU_CONFIG_FILE.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                _gpu_runtime_config = {}
+                return
+            url = str(data.get("comfy_url") or "").strip().rstrip("/")
+            token = str(data.get("token") or "").strip()
+            direct_enabled = bool(data.get("direct_upload_enabled", True))
+            if url:
+                _gpu_runtime_config = {
+                    "comfy_url": url,
+                    "token": token,
+                    "direct_upload_enabled": direct_enabled,
+                    "updated_at": data.get("updated_at"),
+                }
+            else:
+                _gpu_runtime_config = {}
+        except Exception:
+            _gpu_runtime_config = {}
+
+
+def _save_gpu_runtime_config(cfg):
+    global _gpu_runtime_config
+    with _gpu_config_lock:
+        if not cfg or not str(cfg.get("comfy_url") or "").strip():
+            _gpu_runtime_config = {}
+            try:
+                GPU_CONFIG_FILE.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
+        clean = {
+            "comfy_url": str(cfg.get("comfy_url") or "").strip().rstrip("/"),
+            "token": str(cfg.get("token") or "").strip(),
+            "direct_upload_enabled": bool(cfg.get("direct_upload_enabled", True)),
+            "updated_at": time.time(),
+        }
+        tmp = GPU_CONFIG_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, GPU_CONFIG_FILE)
+        _gpu_runtime_config = clean
+
+
+def _effective_gpu_comfy_url():
+    with _gpu_config_lock:
+        saved = str(_gpu_runtime_config.get("comfy_url") or "").strip().rstrip("/")
+    return saved if saved else GPU_COMFY_URL
+
+
+def _effective_gpu_token():
+    with _gpu_config_lock:
+        if str(_gpu_runtime_config.get("comfy_url") or "").strip():
+            return str(_gpu_runtime_config.get("token") or "").strip()
+    return ""
+
+
+def _effective_gpu_direct_upload_url():
+    with _gpu_config_lock:
+        saved = str(_gpu_runtime_config.get("comfy_url") or "").strip().rstrip("/")
+        enabled = bool(_gpu_runtime_config.get("direct_upload_enabled", True))
+    if saved:
+        return saved if (enabled and saved.startswith("https://")) else ""
+    return GPU_DIRECT_UPLOAD_URL
+
+
+def _gpu_auth_headers(url, token=None):
+    if token is not None:
+        tok = str(token or "").strip()
+        return {"Authorization": f"Bearer {tok}"} if tok else {}
+    gpu_base = _effective_gpu_comfy_url()
+    tok = _effective_gpu_token()
+    if gpu_base and tok and str(url or "").startswith(gpu_base):
+        return {"Authorization": f"Bearer {tok}"}
+    return {}
+
+
+def _public_gpu_config():
+    with _gpu_config_lock:
+        saved_url = str(_gpu_runtime_config.get("comfy_url") or "").strip().rstrip("/")
+        tok = str(_gpu_runtime_config.get("token") or "").strip() if saved_url else ""
+        direct_enabled = bool(_gpu_runtime_config.get("direct_upload_enabled", True)) if saved_url else bool(GPU_DIRECT_UPLOAD_URL)
+        updated_at = _gpu_runtime_config.get("updated_at") if saved_url else None
+    effective = saved_url or GPU_COMFY_URL
+    source = "runtime" if saved_url else ("env" if GPU_COMFY_URL else "none")
+    preview = (f"{tok[:4]}...{tok[-4:]}" if len(tok) > 10 else ("***" if tok else ""))
+    return {
+        "comfy_url": saved_url,
+        "effective_url": effective,
+        "direct_upload_enabled": direct_enabled,
+        "direct_upload_url": _effective_gpu_direct_upload_url(),
+        "has_token": bool(tok),
+        "token_preview": preview,
+        "source": source,
+        "env_fallback_url": GPU_COMFY_URL,
+        "updated_at": updated_at,
+    }
+
+
+def _probe_gpu_connection(url, token=""):
+    norm_url, err = _validate_gpu_url(url)
+    if err:
+        return {"ok": False, "error": err}
+    hdrs = _gpu_auth_headers(norm_url, token=token)
+    started = time.monotonic()
+    try:
+        req = urllib.request.Request(norm_url + "/system_stats", headers=hdrs, method="GET")
+        with _urlopen_bounded(req, None, 8) as resp:
+            stats = json.loads(resp.read().decode("utf-8"))
+        latency_ms = int(round((time.monotonic() - started) * 1000))
+    except Exception as exc:
+        return {
+            "ok": False,
+            "url": norm_url,
+            "latency_ms": int(round((time.monotonic() - started) * 1000)),
+            "error": str(exc)[:200],
+        }
+    sys_info = stats.get("system") or {}
+    devices = stats.get("devices") or []
+    dev0 = devices[0] if isinstance(devices, list) and devices else {}
+    gb = 1024 ** 3
+    cors_ok = None
+    if norm_url.startswith("https://"):
+        cors_ok = False
+        try:
+            opt_hdrs = {
+                "Origin": "https://studio.dreamapi.club",
+                "Access-Control-Request-Method": "POST",
+                **hdrs,
+            }
+            opt_req = urllib.request.Request(norm_url + "/upload/image", headers=opt_hdrs, method="OPTIONS")
+            with _urlopen_bounded(opt_req, None, 5) as opt_resp:
+                acao = str(opt_resp.headers.get("Access-Control-Allow-Origin") or "")
+                cors_ok = ("studio.dreamapi.club" in acao) or (acao.strip() == "*")
+        except Exception:
+            cors_ok = False
+    return {
+        "ok": True,
+        "url": norm_url,
+        "latency_ms": latency_ms,
+        "comfy_version": str(sys_info.get("comfyui_version") or ""),
+        "gpu_name": str(dev0.get("name") or ""),
+        "vram_free_gb": round(float(dev0.get("vram_free") or 0) / gb, 1) if dev0.get("vram_total") else None,
+        "vram_total_gb": round(float(dev0.get("vram_total") or 0) / gb, 1) if dev0.get("vram_total") else None,
+        "ram_free_gb": round(float(sys_info.get("ram_free") or 0) / gb, 1) if sys_info.get("ram_total") else None,
+        "ram_total_gb": round(float(sys_info.get("ram_total") or 0) / gb, 1) if sys_info.get("ram_total") else None,
+        "cors_ok": cors_ok,
+        "error": None,
+    }
+
+
 def _comfy_url_for(target):
     backend = target.get("generation_backend") if isinstance(target, dict) else target
-    return GPU_COMFY_URL if backend == "gpu" else COMFY_URL
+    return _effective_gpu_comfy_url() if backend == "gpu" else COMFY_URL
 
 
 def _normalize_gpu_api(api):
@@ -898,6 +1121,8 @@ def prune_favorites(owner_session_hash=None):
 
 def http_json(url, data=None, timeout=300):
     req = urllib.request.Request(url, method="POST" if data is not None else "GET")
+    for k, v in _gpu_auth_headers(url).items():
+        req.add_header(k, v)
     if data is not None:
         req.add_header("Content-Type", "application/json")
         body = json.dumps(data).encode()
@@ -909,9 +1134,11 @@ def http_json(url, data=None, timeout=300):
 def http_bytes(url, timeout=60, retries=3):
     """Download binary with streaming read + retry (fixes IncompleteRead)."""
     last = None
+    auth_hdrs = _gpu_auth_headers(url)
     for attempt in range(retries):
         try:
-            with _urlopen_bounded(url, None, timeout) as r:
+            target = urllib.request.Request(url, headers=auth_hdrs) if auth_hdrs else url
+            with _urlopen_bounded(target, None, timeout) as r:
                 chunks = []
                 while True:
                     c = r.read(65536)
@@ -1024,9 +1251,10 @@ def comfy_ok(url=None):
 
 
 def gpu_comfy_ok():
-    if not GPU_COMFY_URL:
+    url = _effective_gpu_comfy_url()
+    if not url:
         return False, "not configured"
-    return comfy_ok(GPU_COMFY_URL)
+    return comfy_ok(url)
 
 def comfy_status_detail():
     """Return (comfy_ok, control_ok, detail) for the detector UI."""
@@ -3625,11 +3853,13 @@ def _comfy_upload_stream(source, size, filename, ctype="application/octet-stream
     ).encode("utf-8")
     suffix = f"\r\n--{boundary}--\r\n".encode("utf-8")
     body = _MultipartUploadStream(source, size, prefix, suffix)
+    upload_url = f"{base}/upload/image"
     headers = {
         "Content-Type": f"multipart/form-data; boundary={boundary}",
         "Content-Length": str(len(body)),
+        **_gpu_auth_headers(upload_url),
     }
-    req = urllib.request.Request(f"{base}/upload/image", data=body, headers=headers, method="POST")
+    req = urllib.request.Request(upload_url, data=body, headers=headers, method="POST")
     try:
         resp = _provider_json_request(req, timeout=timeout)
     finally:
@@ -4278,9 +4508,9 @@ def _normalize_gpu_h3_graph(graph, describe=False):
 
 def _interrupt_gpu_comfy(job):
     """Best-effort abort of a running or pending job on cloud GPU ComfyUI."""
-    if not GPU_COMFY_URL:
+    base = _effective_gpu_comfy_url().rstrip("/")
+    if not base:
         return
-    base = GPU_COMFY_URL.rstrip("/")
     pids = [str(p) for p in (job.get("prompt_ids") or []) if p]
     if job.get("comfy_prompt_id") and str(job["comfy_prompt_id"]) not in pids:
         pids.append(str(job["comfy_prompt_id"]))
@@ -6045,12 +6275,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if path == "/api/live":
             payload = {"ok": True, "service": "comfy-panel", **self.server.liveness_snapshot()}
             self._send(200, json.dumps(payload, separators=(",", ":")).encode())
+        elif path == "/api/admin/gpu-config":
+            if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
+            session_id = self._require_session()
+            if not session_id: return
+            sess = _membership.session(self) if _membership.enabled else None
+            is_admin = bool(sess and (sess.get('user') or {}).get('is_admin'))
+            if not is_admin:
+                return self._send(403, b'{"error":"admin only"}')
+            self._send(200, json.dumps(_public_gpu_config(), ensure_ascii=False).encode(),
+                       headers={'Cache-Control': 'private, no-store', 'Vary': 'Cookie'})
         elif path == "/api/health":
             ok, msg = comfy_ok()
             gpu_ok, gpu_msg = gpu_comfy_ok()
             if gpu_ok:
                 gpu_error = None
-            elif not GPU_COMFY_URL:
+            elif not _effective_gpu_comfy_url():
                 gpu_error = "未配置云 GPU 实例"
             else:
                 gpu_error = "实例未开机或连接超时（" + str(gpu_msg)[:120] + "）"
@@ -6618,7 +6858,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(raw) > 30 * 1024 * 1024:
                 return self._send(400, json.dumps({"error": "图片超过30MB限制"}, ensure_ascii=False).encode())
             upload_backend = "gpu" if w.get("gpu_only") else "cloud"
-            if upload_backend == "gpu" and not GPU_COMFY_URL:
+            gpu_url = _effective_gpu_comfy_url()
+            if upload_backend == "gpu" and not gpu_url:
                 return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
             session_id, cookie_header = self._upload_session(create=True)
             upload_quota = reserve_upload_attempt(session_id, len(raw))
@@ -6626,7 +6867,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             try:
                 if upload_backend == "gpu":
-                    remote_name = comfy_upload_file(raw, filename, ctype, comfy_url=GPU_COMFY_URL)
+                    remote_name = comfy_upload_file(raw, filename, ctype, comfy_url=gpu_url)
                 else:
                     remote_name = rh_upload_file(raw, filename, ctype)
                 upload_token = issue_upload_capability(
@@ -6650,7 +6891,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not w or w.get("backend") != "runninghub" or w.get("kind") not in ("rh_workflow", "ai_app"):
                 return self._send(400, b'{"error":"unknown workflow"}')
             expected_backend = "gpu" if w.get("gpu_only") else "cloud"
-            if expected_backend == "gpu" and not GPU_COMFY_URL:
+            if expected_backend == "gpu" and not _effective_gpu_comfy_url():
                 return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
             session_id = self._require_session()
             if not session_id:
@@ -6865,6 +7106,53 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 threading.Thread(target=run_job, args=(job,), daemon=True).start()
                 return self._send(200, json.dumps({"job_id": job["id"]}).encode())
+        if path in ('/api/admin/gpu-config', '/api/admin/gpu-config/test'):
+            if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
+            if _release_draining: return self._release_in_progress()
+            session_id = self._require_session()
+            if not session_id: return
+            sess = _membership.session(self) if _membership.enabled else None
+            is_admin = bool(sess and (sess.get('user') or {}).get('is_admin'))
+            if not is_admin:
+                return self._send(403, b'{"error":"admin only"}')
+            try:
+                body = self._read_json(16384)
+                if not isinstance(body, dict):
+                    raise ValueError('bad json')
+            except Exception:
+                return self._send(400, b'{"error":"bad json"}')
+            if path == '/api/admin/gpu-config' and body.get('action') == 'reset':
+                _save_gpu_runtime_config({})
+                return self._send(200, json.dumps({'ok': True, 'config': _public_gpu_config()}, ensure_ascii=False).encode())
+            cand_url, cand_tok = _parse_gpu_paste(body.get('comfy_url') or '', body.get('token') or '')
+            if path == '/api/admin/gpu-config/test':
+                if not cand_url:
+                    cand_url = _effective_gpu_comfy_url()
+                norm_cand, err = _validate_gpu_url(cand_url)
+                if err:
+                    return self._send(400, json.dumps({'ok': False, 'error': err}, ensure_ascii=False).encode())
+                if not cand_tok and norm_cand == _effective_gpu_comfy_url():
+                    cand_tok = _effective_gpu_token()
+                result = _probe_gpu_connection(norm_cand, cand_tok)
+                return self._send(200, json.dumps(result, ensure_ascii=False).encode())
+            norm_url, err = _validate_gpu_url(cand_url)
+            if err:
+                return self._send(400, json.dumps({'error': err}, ensure_ascii=False).encode())
+            clear_token = bool(body.get('clear_token'))
+            existing_tok = _effective_gpu_token()
+            final_tok = '' if clear_token else (cand_tok if cand_tok else existing_tok)
+            direct_enabled = body.get('direct_upload_enabled')
+            if direct_enabled is None:
+                with _gpu_config_lock:
+                    direct_enabled = bool(_gpu_runtime_config.get('direct_upload_enabled', True))
+            else:
+                direct_enabled = bool(direct_enabled)
+            _save_gpu_runtime_config({
+                'comfy_url': norm_url,
+                'token': final_tok,
+                'direct_upload_enabled': direct_enabled,
+            })
+            return self._send(200, json.dumps({'ok': True, 'config': _public_gpu_config()}, ensure_ascii=False).encode())
         if path in ('/api/gpu-direct-upload-ticket', '/api/gpu-direct-upload-complete'):
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
             if _release_draining: return self._release_in_progress()
@@ -6889,7 +7177,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if ext not in allowed_exts:
                     raise ValueError('不支持的文件格式')
                 if path == '/api/gpu-direct-upload-ticket':
-                    if not GPU_DIRECT_UPLOAD_URL.startswith('https://'):
+                    direct_base = _effective_gpu_direct_upload_url()
+                    if not direct_base.startswith('https://'):
                         return self._send(404, b'{"error":"direct upload not configured"}')
                     size = _bounded_request_int(body.get('size'), 0)
                     max_size = 500 * 1024 * 1024 if media_type == 'video' else 30 * 1024 * 1024
@@ -6897,7 +7186,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError('文件大小超出允许范围')
                     upload_name = f"jt_direct_{uuid.uuid4().hex[:12]}{ext}"
                     return self._send(200, json.dumps({
-                        'upload_url': GPU_DIRECT_UPLOAD_URL + '/upload/image',
+                        'upload_url': direct_base + '/upload/image',
                         'upload_name': upload_name,
                         'filename': name,
                     }, ensure_ascii=False).encode())
@@ -6940,7 +7229,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError('无效的上传通道')
                     if upload_backend == 'gpu' and not (w.get('id') == 'h3_pose' or w.get('gpu_only')):
                         raise ValueError('该工作流暂不支持云实例')
-                    if upload_backend == 'gpu' and not GPU_COMFY_URL:
+                    if upload_backend == 'gpu' and not _effective_gpu_comfy_url():
                         raise ValueError('云 GPU 实例未配置或未连接')
                     quota = reserve_upload_attempt(session_id, size)
                     if self._upload_quota_rejection(quota): return
@@ -6976,7 +7265,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     name, ctype, media_type = validate_workflow_upload_file(w,key,name,row['path'])
                     started = time.monotonic()
                     if upload_backend == 'gpu':
-                        remote_name = comfy_upload_temp_file(row['path'], name, ctype, comfy_url=GPU_COMFY_URL)
+                        remote_name = comfy_upload_temp_file(row['path'], name, ctype, comfy_url=_effective_gpu_comfy_url())
                     else:
                         remote_name = rh_upload_temp_file(row['path'],name,ctype)
                     token = issue_upload_capability(remote_name,wid,key,media_type,name,session_id,backend=upload_backend)
@@ -7004,7 +7293,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._send(400, b'{"error":"unknown workflow"}')
                 if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and not (workflow_id == "h3_pose" or w.get("gpu_only"))):
                     return self._send(400, b'{"error":"unsupported backend"}')
-                if upload_backend == "gpu" and not GPU_COMFY_URL:
+                if upload_backend == "gpu" and not _effective_gpu_comfy_url():
                     return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
                 temp_path = None
                 try:
@@ -7029,7 +7318,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     if self._upload_quota_rejection(upload_quota):
                         return
                     if upload_backend == "gpu":
-                        remote_name = comfy_upload_temp_file(temp_path, filename, ctype, comfy_url=GPU_COMFY_URL)
+                        remote_name = comfy_upload_temp_file(temp_path, filename, ctype, comfy_url=_effective_gpu_comfy_url())
                     else:
                         remote_name = rh_upload_temp_file(temp_path, filename, ctype)
                     upload_token = issue_upload_capability(
@@ -7054,7 +7343,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._send(400, b'{"error":"unknown workflow"}')
                 if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and not (workflow_id == "h3_pose" or w.get("gpu_only"))):
                     return self._send(400, b'{"error":"unsupported backend"}')
-                if upload_backend == "gpu" and not GPU_COMFY_URL:
+                if upload_backend == "gpu" and not _effective_gpu_comfy_url():
                     return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
                 raw = base64.b64decode(body.get("data", ""), validate=True)
                 filename, ctype, media_type = validate_workflow_upload(
@@ -7073,7 +7362,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             try:
                 if upload_backend == "gpu":
-                    remote_name = comfy_upload_file(raw, filename, ctype, comfy_url=GPU_COMFY_URL)
+                    remote_name = comfy_upload_file(raw, filename, ctype, comfy_url=_effective_gpu_comfy_url())
                 else:
                     remote_name = rh_upload_file(raw, filename, ctype)
                 upload_token = issue_upload_capability(
@@ -7220,7 +7509,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if generation_backend == "gpu":
                 if not ((task_page == "video" and wf == "h3_pose") or w.get("gpu_only")):
                     return self._send(400, json.dumps({"error": "该工作流暂不支持云实例"}, ensure_ascii=False).encode())
-                if not GPU_COMFY_URL:
+                if not _effective_gpu_comfy_url():
                     return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
             elif w.get("gpu_only"):
                 return self._send(400, json.dumps({"error": "该工作流仅支持云实例运行"}, ensure_ascii=False).encode())
@@ -7718,7 +8007,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         generation_backend = str(body.get("generation_backend") or "cloud")
         if generation_backend not in ("cloud", "local", "gpu", "api"):
             return self._send(400, b'{"error":"unknown generation_backend"}')
-        if generation_backend == "gpu" and not GPU_COMFY_URL:
+        if generation_backend == "gpu" and not _effective_gpu_comfy_url():
             return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
         try:
             client_request_id = normalize_client_request_id(body.get("client_request_id"))
@@ -7971,6 +8260,7 @@ def main():
     load_favorites()
     load_upload_capabilities()
     load_upload_usage()
+    _load_gpu_runtime_config()
     _membership.reconcile_startup(_jobs)
     def clean_media_libraries():
         while True:
