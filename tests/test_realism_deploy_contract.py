@@ -1560,6 +1560,20 @@ SPEED_UX_BATCH1_ASSET_RENAMES = {
 }
 
 
+CREATOR_NONE_OPTION_ASSET_RENAMES = {
+    'static/assets/index.eccc2cec25c4.js': 'static/assets/index.bd107ddccb66.js',
+}
+
+
+def pre_creator_none_option_paths(module):
+    """Candidates before 0a62686 added runtime none-option support for original & sketch_repro styles."""
+    return tuple(CREATOR_NONE_OPTION_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+
+
+def use_sketch_repro_style_paths(monkeypatch, module):
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', pre_creator_none_option_paths(module))
+
+
 SKETCH_REPRO_STYLE_ASSET_RENAMES = {
     'static/assets/index.3acc4fbe6f45.html': 'static/assets/index.43d1d5806797.html',
     'static/assets/index.bd107ddccb66.js': 'static/assets/index.00b0ba8cd8b3.js',
@@ -1568,7 +1582,7 @@ SKETCH_REPRO_STYLE_ASSET_RENAMES = {
 
 def pre_sketch_repro_style_paths(module):
     """Candidates before c690fec added standalone sketch_repro preset and rebuilt creator bundles."""
-    return tuple(SKETCH_REPRO_STYLE_ASSET_RENAMES.get(path, path) for path in module.RELEASE_RELATIVE_PATHS)
+    return tuple(SKETCH_REPRO_STYLE_ASSET_RENAMES.get(path, path) for path in pre_creator_none_option_paths(module))
 
 
 def use_gpu_video_h3_pose_paths(monkeypatch, module):
@@ -2903,8 +2917,9 @@ def test_gpu_video_h3_pose_exception_rejects_a_changed_release_path_set(monkeypa
 SKETCH_REPRO_STYLE_HEAD = 'c690fec5d76c5c2d2a9b4776814e46efbd05e244'
 
 
-def test_sketch_repro_style_exception_accepts_the_exact_reviewed_payload():
+def test_sketch_repro_style_exception_accepts_the_exact_reviewed_payload(monkeypatch):
     module = load_module()
+    use_sketch_repro_style_paths(monkeypatch, module)
     assert module.REVIEWED_SKETCH_REPRO_STYLE_COMMIT == SKETCH_REPRO_STYLE_HEAD
     assert module.REVIEWED_SKETCH_REPRO_STYLE_RUNTIME_SHA256 == (
         '7ed4c09c83fa1d78a64ce34771f7bc8b059792ffab88d63973ce1eab1d7f7720')
@@ -2919,14 +2934,16 @@ def test_sketch_repro_style_exception_accepts_the_exact_reviewed_payload():
 
 
 @pytest.mark.parametrize('current', [GPU_VIDEO_H3_POSE_HEAD, GPU_INSTANCE_AND_ORIGINAL_STYLES_HEAD, 'c690fec', 'HEAD', 'A' * 40, None])
-def test_sketch_repro_style_exception_rejects_other_commits(current):
+def test_sketch_repro_style_exception_rejects_other_commits(monkeypatch, current):
     module = load_module()
+    use_sketch_repro_style_paths(monkeypatch, module)
     assert not module.reviewed_sketch_repro_style_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
 
 
 @pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
 def test_sketch_repro_style_exception_rejects_payload_drift(monkeypatch, changed_payload):
     module = load_module()
+    use_sketch_repro_style_paths(monkeypatch, module)
     original = module.git_runtime_payload_sha256
 
     def digest(commit, **kwargs):
@@ -2940,5 +2957,50 @@ def test_sketch_repro_style_exception_rejects_payload_drift(monkeypatch, changed
 
 def test_sketch_repro_style_exception_rejects_a_changed_release_path_set(monkeypatch):
     module = load_module()
+    use_sketch_repro_style_paths(monkeypatch, module)
     monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
     assert not module.reviewed_sketch_repro_style_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, SKETCH_REPRO_STYLE_HEAD)
+
+
+CREATOR_NONE_OPTION_HEAD = '0a6268600aab8c88b84bdabb7b2f462346686052'
+
+
+def test_creator_none_option_exception_accepts_the_exact_reviewed_payload():
+    module = load_module()
+    assert module.REVIEWED_CREATOR_NONE_OPTION_COMMIT == CREATOR_NONE_OPTION_HEAD
+    assert module.REVIEWED_CREATOR_NONE_OPTION_RUNTIME_SHA256 == (
+        'b5785967885edeaf50a1564f019df081cbc8643313035bb01fa1226f879bfe75')
+    assert module.REVIEWED_CREATOR_NONE_OPTION_FRONTEND_SHA256 == (
+        '0c433117bd1787bdacb5a063d6e107698e3443b349d53b7d0e60c34b8a7d6a1c')
+    assert set(CREATOR_NONE_OPTION_ASSET_RENAMES) <= set(module.RELEASE_RELATIVE_PATHS)
+    paths_digest = hashlib.sha256(('\n'.join(sorted(module.RELEASE_RELATIVE_PATHS)) + '\n').encode()).hexdigest()
+    assert paths_digest == module.REVIEWED_CREATOR_NONE_OPTION_RELEASE_PATHS_SHA256 == (
+        '09a6307cf794b0874c86e25ee4df1c94ca802f29615a31b7947a3550a3abe138')
+    assert module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_NONE_OPTION_HEAD)
+    assert not module.reviewed_creator_none_option_patch('unreviewed-canary', CREATOR_NONE_OPTION_HEAD)
+
+
+@pytest.mark.parametrize('current', [SKETCH_REPRO_STYLE_HEAD, GPU_VIDEO_H3_POSE_HEAD, '0a62686', 'HEAD', 'A' * 40, None])
+def test_creator_none_option_exception_rejects_other_commits(current):
+    module = load_module()
+    assert not module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, current)
+
+
+@pytest.mark.parametrize('changed_payload', ['runtime', 'frontend'])
+def test_creator_none_option_exception_rejects_payload_drift(monkeypatch, changed_payload):
+    module = load_module()
+    original = module.git_runtime_payload_sha256
+
+    def digest(commit, **kwargs):
+        is_runtime = kwargs.get('files') == module.NATIVE_RUNTIME_PAYLOAD_FILES
+        if is_runtime == (changed_payload == 'runtime'):
+            return '0' * 64
+        return original(commit, **kwargs)
+    monkeypatch.setattr(module, 'git_runtime_payload_sha256', digest)
+    assert not module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_NONE_OPTION_HEAD)
+
+
+def test_creator_none_option_exception_rejects_a_changed_release_path_set(monkeypatch):
+    module = load_module()
+    monkeypatch.setattr(module, 'RELEASE_RELATIVE_PATHS', (*module.RELEASE_RELATIVE_PATHS, 'static/assets/extra.js'))
+    assert not module.reviewed_creator_none_option_patch(module.REVIEWED_AV1_UPLOAD_TESTED_COMMIT, CREATOR_NONE_OPTION_HEAD)
