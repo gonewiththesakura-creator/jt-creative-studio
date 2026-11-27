@@ -514,8 +514,29 @@ function renderLoraSettings(form, params, state) {
 // Upload credentials remain on the server. This page transfers file chunks only
 // to its own authenticated API and resumes an interrupted finalization in place.
 const accountMediaUploads=new WeakMap();
+async function tryDirectGpuUpload(workflow,inputKey,file,onProgress){
+  try{
+    const ticket=await api('/api/gpu-direct-upload-ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workflow,input_key:inputKey,filename:file.name,size:file.size}),signal:AbortSignal.timeout(10000)});
+    if(!ticket?.upload_url||!ticket?.upload_name)return null;
+    const uploaded=await new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest(),fd=new FormData();
+      fd.append('image',file,ticket.upload_name);fd.append('type','input');fd.append('overwrite','true');
+      xhr.open('POST',ticket.upload_url,true);
+      xhr.upload.onprogress=e=>{if(e.lengthComputable&&e.total>0)onProgress(Math.min(99,Math.floor(e.loaded/e.total*100)))};
+      xhr.onload=()=>{if(xhr.status>=200&&xhr.status<300){try{resolve(JSON.parse(xhr.responseText||'{}'))}catch(err){reject(err)}}else reject(Error('direct upload HTTP '+xhr.status))};
+      xhr.onerror=()=>reject(Error('direct upload network error'));
+      xhr.send(fd);
+    });
+    const baseName=String(uploaded?.name||'').trim(),sub=String(uploaded?.subfolder||'').trim().replace(/^\/+|\/+$/g,'');
+    if(!baseName)return null;
+    const remoteName=sub?sub+'/'+baseName:baseName;
+    onProgress(100);
+    return await api('/api/gpu-direct-upload-complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({workflow,input_key:inputKey,filename:file.name,remote_name:remoteName}),signal:AbortSignal.timeout(15000)});
+  }catch{return null}
+}
 async function sendAccountMediaFile(url,file,onProgress){
   const query=new URL(url,location.origin).searchParams,backend=query.get('backend'),scope=[query.get('workflow'),query.get('input_key'),backend||'cloud'].join(':');
+  if(backend==='gpu'){const direct=await tryDirectGpuUpload(query.get('workflow'),query.get('input_key'),file,onProgress);if(direct?.uploadToken)return direct}
   let uploads=accountMediaUploads.get(file);if(!uploads){uploads=new Map();accountMediaUploads.set(file,uploads)}
   let upload=uploads.get(scope);
   if(!upload){

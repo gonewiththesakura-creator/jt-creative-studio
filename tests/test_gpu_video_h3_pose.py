@@ -404,3 +404,72 @@ def test_gpu_video_fifo_queue_cancel_and_creator_sharing(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_admin_only_gpu_direct_upload_ticket_and_complete(monkeypatch):
+    from types import SimpleNamespace
+    m = _load_server()
+    monkeypatch.setattr(m, "GPU_DIRECT_UPLOAD_URL", "https://gpu-direct.example.test")
+    current_user = {"is_admin": False}
+
+    session_id = "gpu-direct-upload-session-abcdef"
+    monkeypatch.setattr(m._membership, "enabled", True)
+    monkeypatch.setattr(m._membership, "guard", lambda handler, path, write=False: False)
+    monkeypatch.setattr(m._membership, "session", lambda handler: {"user": dict(current_user)})
+    monkeypatch.setattr(m._membership, "owner_key", lambda handler: session_id)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cookie = "jt_session=" + m._encode_session_cookie(session_id)
+
+    def req(method, path, body):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        raw = json.dumps(body).encode("utf-8")
+        hdrs = {"Cookie": cookie, "Content-Type": "application/json", "Content-Length": str(len(raw))}
+        conn.request(method, path, raw, hdrs)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    try:
+        # Non-admin gets 403
+        st_na, _ = req("POST", "/api/gpu-direct-upload-ticket", {
+            "workflow": "h3_pose", "input_key": "source_video", "filename": "clip.mp4", "size": 1024,
+        })
+        assert st_na == 403
+        st_na2, _ = req("POST", "/api/gpu-direct-upload-complete", {
+            "workflow": "h3_pose", "input_key": "source_video", "filename": "clip.mp4", "remote_name": "jt_direct_1.mp4",
+        })
+        assert st_na2 == 403
+
+        # Admin gets direct upload ticket and token
+        current_user["is_admin"] = True
+        st_t, ticket = req("POST", "/api/gpu-direct-upload-ticket", {
+            "workflow": "h3_pose", "input_key": "source_video", "filename": "clip.mp4", "size": 1024,
+        })
+        assert st_t == 200
+        assert ticket["upload_url"] == "https://gpu-direct.example.test/upload/image"
+        assert ticket["upload_name"].startswith("jt_direct_") and ticket["upload_name"].endswith(".mp4")
+
+        # Reject path traversal on complete
+        st_bad, _ = req("POST", "/api/gpu-direct-upload-complete", {
+            "workflow": "h3_pose", "input_key": "source_video", "filename": "clip.mp4", "remote_name": "../etc/passwd",
+        })
+        assert st_bad == 400
+
+        st_c, comp = req("POST", "/api/gpu-direct-upload-complete", {
+            "workflow": "h3_pose", "input_key": "source_video", "filename": "clip.mp4", "remote_name": ticket["upload_name"],
+        })
+        assert st_c == 200 and comp["direct"] is True and comp["uploadToken"]
+        img_tok = m.issue_upload_capability("person.png", "h3_pose", "person_image", "image", "person.png", session_id, backend="gpu")
+        pm, _ = m.resolve_upload_capabilities(m.WORKFLOWS["h3_pose"], {"source_video": comp["uploadToken"], "person_image": img_tok}, session_id, {}, expected_backend="gpu")
+        assert pm["source_video"] == ticket["upload_name"]
+
+        # Verify built pages include direct upload route
+        assert "/api/gpu-direct-upload-ticket" in (ROOT / "static" / "video.html").read_text(encoding="utf-8")
+        assert "/api/gpu-direct-upload-ticket" in (ROOT / "static" / "realism.html").read_text(encoding="utf-8")
+    finally:
+        srv.shutdown()
+        srv.server_close()

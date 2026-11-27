@@ -25,6 +25,7 @@ _video_upload_staging = UploadStaging()
 BASE = pathlib.Path(__file__).resolve().parent
 COMFY_URL = os.environ.get("COMFY_URL", "http://127.0.0.1:8188").rstrip("/")
 GPU_COMFY_URL = os.environ.get("GPU_COMFY_URL", "").rstrip("/")
+GPU_DIRECT_UPLOAD_URL = os.environ.get("GPU_DIRECT_UPLOAD_URL", "").strip().rstrip("/")
 CONTROL_URL = os.environ.get("CONTROL_URL", "http://127.0.0.1:8198").rstrip("/")
 BIND_HOST = os.environ.get("PANEL_BIND", "0.0.0.0").strip() or "0.0.0.0"
 PORT = int(os.environ.get("PANEL_PORT", "8189"))
@@ -6849,6 +6850,58 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return
                 threading.Thread(target=run_job, args=(job,), daemon=True).start()
                 return self._send(200, json.dumps({"job_id": job["id"]}).encode())
+        if path in ('/api/gpu-direct-upload-ticket', '/api/gpu-direct-upload-complete'):
+            if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
+            if _release_draining: return self._release_in_progress()
+            session_id = self._require_session()
+            if not session_id: return
+            sess = _membership.session(self) if _membership.enabled else None
+            is_admin = bool(sess and (sess.get('user') or {}).get('is_admin'))
+            if not is_admin:
+                return self._send(403, b'{"error":"admin only"}')
+            try:
+                body = self._read_json(8192)
+                if not isinstance(body, dict): raise ValueError('bad json')
+                wid = str(body.get('workflow') or '')
+                key = str(body.get('input_key') or '')
+                w = WORKFLOWS.get(wid, {})
+                name = _safe_upload_filename(body.get('filename') or '')
+                if not (wid == 'h3_pose' or w.get('gpu_only')) or key not in w.get('rh_media', {}):
+                    raise ValueError('无效的直传工作流或素材槽位')
+                media_type = str(w['rh_media'][key].get('type') or 'image').lower()
+                ext = pathlib.Path(name).suffix.lower()
+                allowed_exts = ('.mp4', '.mov', '.webm', '.avi', '.mkv') if media_type == 'video' else ('.png', '.jpg', '.jpeg', '.webp')
+                if ext not in allowed_exts:
+                    raise ValueError('不支持的文件格式')
+                if path == '/api/gpu-direct-upload-ticket':
+                    if not GPU_DIRECT_UPLOAD_URL.startswith('https://'):
+                        return self._send(404, b'{"error":"direct upload not configured"}')
+                    size = _bounded_request_int(body.get('size'), 0)
+                    max_size = 500 * 1024 * 1024 if media_type == 'video' else 30 * 1024 * 1024
+                    if size <= 0 or size > max_size:
+                        raise ValueError('文件大小超出允许范围')
+                    upload_name = f"jt_direct_{uuid.uuid4().hex[:12]}{ext}"
+                    return self._send(200, json.dumps({
+                        'upload_url': GPU_DIRECT_UPLOAD_URL + '/upload/image',
+                        'upload_name': upload_name,
+                        'filename': name,
+                    }, ensure_ascii=False).encode())
+                remote_name = str(body.get('remote_name') or '').strip()
+                if not remote_name or len(remote_name) > 300 or '\\' in remote_name:
+                    raise ValueError('无效的远端文件名')
+                for seg in remote_name.split('/'):
+                    safe_output_filename(seg)
+                ctype = {
+                    '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm',
+                    '.avi': 'video/x-msvideo', '.mkv': 'video/x-matroska',
+                    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+                }.get(ext, 'video/mp4' if media_type == 'video' else 'image/png')
+                token = issue_upload_capability(remote_name, wid, key, media_type, name, session_id, backend='gpu')
+                return self._send(200, json.dumps({
+                    'uploadToken': token, 'filename': name, 'mediaType': ctype, 'input_key': key, 'direct': True,
+                }, ensure_ascii=False).encode())
+            except (ValueError, TypeError, OverflowError) as error:
+                return self._send(400, json.dumps({'error': str(error)}, ensure_ascii=False).encode())
         if path in ('/api/upload-start', '/api/upload-chunk', '/api/upload-finish'):
             if not self._auth(): return self._send(401)
             if _release_draining: return self._release_in_progress()
