@@ -4,7 +4,7 @@
 // code keeps its own elements, ids and handlers. Values change only through the
 // same input/change events a person would fire, or a click on an existing button.
 import {accountFetch} from "/static/assets/api.e4581fedd51a.js";
-import {addFavorite, cancelCreatorQueued, fetchPrompt, openLightbox, openStockingRefineModal, sendImageTo, toast} from "/static/assets/media-actions.f50a004b4926.js";
+import {addFavorite, cancelCreatorQueued, cancelRunningGpuJob, fetchPrompt, openLightbox, openStockingRefineModal, sendImageTo, toast} from "/static/assets/media-actions.4bae07f8db05.js";
 
 const PATHS = {
  shuffle:'<path d="M4 7h3.2c4.3 0 5.3 10 9.6 10H20"/><path d="M4 17h3.2c1.6 0 2.7-1.4 3.6-3.2M13.2 10.2C14.1 8.4 15.2 7 16.8 7H20"/><path d="m17.5 4.5 2.5 2.5-2.5 2.5M17.5 14.5l2.5 2.5-2.5 2.5"/>',
@@ -35,7 +35,7 @@ const PATHS = {
 };
 const icon = name => `<svg class="acc-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${PATHS[name]}</svg>`;
 const RATIOS = [['1:1',1024,1024],['3:4',896,1184],['2:3',832,1248],['9:16',768,1360],['16:9',1360,768]];
-const ENGINES = [['cloud','云端','ComfyUI 云端工作站，适合批量出图','cloud'],['gpu','云实例','云 GPU 实例（RTX 4090），免排队出图','bolt'],['local','本地','本机 ComfyUI，不占云端排队','cpu'],['api','API','GPT Image，每次 1 张','api']];
+const ENGINES = [['cloud','云端','ComfyUI 云端工作站，适合批量出图','cloud'],['gpu','云实例','云 GPU 实例（RTX 4090），支持排队与取消','bolt'],['local','本地','本机 ComfyUI，不占云端排队','cpu'],['api','API','GPT Image，每次 1 张','api']];
 const ENGINE_NAME = Object.fromEntries(ENGINES.map(([key, name]) => [key, name]));
 const ENGINE_ICON = Object.fromEntries(ENGINES.map(([key,,, ic]) => [key, ic]));
 const FINISHED = new Set(['done', 'completed', 'success', 'error', 'failed', 'cancelled', 'canceled']);
@@ -726,11 +726,13 @@ function feed(root, body, {reuse, engineButton}) {
   const dims = job.width && job.height ? job.width + '×' + job.height : '';
   const variant = job.style_variant === 'style_only' ? ' · 仅画风' : '';
   const isQueued = job.status === 'queued' && job.creator_queued && job.id;
+  const isGpuRunning = engine === 'gpu' && !FINISHED.has(job.status) && job.status !== 'queued' && job.id;
   const key = gkey || ('job:' + (job.id || engine));
   return `<section class="acc-group" data-gkey="${esc(key)}" data-job="${esc(job.id || '')}"><div class="acc-group-head"><time>${esc(clock(createdMs(job)) || '刚刚')}</time>`
    + `<span class="acc-tag acc-tag-acc">${esc(styleName(job.style_id))}${variant}</span>${dims ? `<span class="acc-tag acc-mono">${dims}</span>` : ''}`
    + `<span class="acc-tag">${icon(ENGINE_ICON[engine])}${ENGINE_NAME[engine]}</span>${isQueued ? `<span class="acc-tag acc-refine-busy">排队 · 第 ${job.queue_position || 1} 位</span>` : ''}<span class="acc-grow"></span>`
    + (isQueued ? `<button type="button" class="acc-ghost acc-ghost-bad" data-cancel-queue="${esc(job.id)}" title="取消排队并退回额度">${icon('x')}取消排队</button>` : '')
+   + (isGpuRunning ? `<button type="button" class="acc-ghost acc-ghost-bad" data-cancel-gpu="${esc(job.id)}" title="中断并取消云实例任务">${icon('x')}取消任务</button>` : '')
    + (job.id ? `<button type="button" class="acc-ghost" data-reuse="${esc(job.id)}">${icon('refresh')}复用参数</button>` : '')
    + (prompt && job.id ? `<button type="button" class="acc-ghost" data-copy="${esc(job.id)}">${icon('copy')}复制提示词</button>` : '')
    + (clearable && job.id ? `<button type="button" class="acc-ghost acc-ghost-bad" data-dismiss="${esc(job.id)}" title="从结果流和作品库里清除这条记录">${icon('x')}清除</button>` : '')
@@ -891,7 +893,7 @@ function feed(root, body, {reuse, engineButton}) {
  addEventListener('jt:creator-cleared', () => load());
  addEventListener('jt:stocking-refined', () => { load(); settled(); });
  box.addEventListener('click', event => {
-  const target = event.target.closest('[data-cancel-queue],[data-slide],[data-reload],[data-load-more],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
+  const target = event.target.closest('[data-cancel-queue],[data-cancel-gpu],[data-slide],[data-reload],[data-load-more],[data-open],[data-reuse],[data-copy],[data-retry],[data-fav],[data-refine],[data-send],[data-dismiss],[data-dismiss-all]');
   if (!target || event.target.closest('a[download]')) return;
   if (target.dataset.loadMore !== undefined) return void loadMore();
   if (target.dataset.cancelQueue) {
@@ -899,6 +901,13 @@ function feed(root, body, {reuse, engineButton}) {
    target.dataset.state = 'saving';
    cancelCreatorQueued(target.dataset.cancelQueue)
     .then(() => { toast('已取消排队，额度已退回'); load(); settled(); }, error => { delete target.dataset.state; toast(error.message, true); });
+   return;
+  }
+  if (target.dataset.cancelGpu) {
+   if (target.dataset.state === 'saving') return;
+   target.dataset.state = 'saving';
+   cancelRunningGpuJob(target.dataset.cancelGpu)
+    .then(() => { toast('已中断并取消云实例任务'); load(); settled(); }, error => { delete target.dataset.state; toast(error.message, true); });
    return;
   }
   if (target.dataset.slide) {

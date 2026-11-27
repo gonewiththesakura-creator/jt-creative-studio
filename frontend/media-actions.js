@@ -291,6 +291,10 @@ export async function cancelCreatorQueued(jobId) {
  return json(await accountFetch('/api/creator-queue', {method:'POST', headers:{'Content-Type':'application/json'},
   body:JSON.stringify({action:'cancel', job_id:jobId})}), '取消排队失败');
 }
+export async function cancelRunningGpuJob(jobId) {
+ return json(await accountFetch('/api/creator-queue', {method:'POST', headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({action:'cancel_running', job_id:jobId})}), '取消任务失败');
+}
 
 const REFINE_PRESETS = [['auto_preserve','自动识别原丝袜'],['5d_mocha_nude','液态肉丝'],['15d_milk_white','奶白'],['15d_aurora_black','极光黑'],['25d_ash_gray','烟灰珠光'],['50d_velvet_black','天鹅绒黑']];
 const REFINE_THICKNESS = [['default','默认'],['5d','5D 超薄'],['15d','15D 轻透'],['25d','25D 半透'],['50d','50D 微透'],['80d','80D 厚绒']];

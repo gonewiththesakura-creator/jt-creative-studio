@@ -2362,6 +2362,66 @@
    ]
   },
   {
+   "id": "qwen21_gpu",
+   "name": "Qwen 2.1 · 全能文生图 / 图生图（4090 实例 · 6步）",
+   "kind": "rh_workflow",
+   "backend": "runninghub",
+   "gpu_only": true,
+   "desc": "RTX 4090 云实例直跑（免积分、6步极速）。不传图即文生图，传 1 张图即图生图精准编辑。",
+   "rh_media": {
+    "source_image": {
+     "node": "5",
+     "field": "image",
+     "type": "image",
+     "label": "参考/待编辑图片（不传则文生图）",
+     "required": false,
+     "group": "common"
+    }
+   },
+   "rh_params": {
+    "prompt": {
+     "node": "6",
+     "field": "prompt",
+     "type": "textarea",
+     "label": "画面描述 / 编辑指令",
+     "default": "",
+     "placeholder": "不传图直接描述想生成的画面；传入图片后描述想修改的内容（如：保持人物与背景不变，把衣服换成酒红色毛衣）",
+     "required": true,
+     "max_length": 4000,
+     "group": "common"
+    },
+    "aspect_ratio": {
+     "node": "5",
+     "field": "aspect_ratio",
+     "type": "select",
+     "label": "文生图比例（图生图自动随原图）",
+     "default": "1:1",
+     "options": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9"
+     ],
+     "group": "common"
+    },
+    "seed": {
+     "node": "8",
+     "field": "noise_seed",
+     "type": "int",
+     "label": "随机种子（0 为随机）",
+     "default": 0,
+     "required": true,
+     "min": 0,
+     "max": 1125899906842624,
+     "group": "advanced"
+    }
+   },
+   "params_defaults": {},
+   "speed": "云实例 4090 · 约 9-15 秒",
+   "ref": "不传图=文生图 · 传1张=图生图"
+  },
+  {
    "id": "h3_remix_full",
    "name": "MiniMax H3 Remix · 全功能双采样",
    "kind": "video",

@@ -323,3 +323,152 @@ def test_original_and_sketch_repro_runtime_none_option():
     assert "data.pools=withNone(data.pools)" in style_data_js
     assert "['无（不添加）','']" in promptgen_html
     assert (ROOT / "static" / "style-configs.1701e5988310.json").is_file()
+
+
+def test_gpu_creator_fifo_queue_cancel_and_cloud_isolation(tmp_path, monkeypatch):
+    import time
+    m = _load_server()
+    monkeypatch.setattr(m, "_jobs", {})
+    monkeypatch.setattr(m, "save_jobs", lambda: None)
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+    started_jobs = []
+    interrupts = []
+
+    def fake_run(job):
+        started_jobs.append(job["id"])
+
+    monkeypatch.setattr(m, "run_job", fake_run)
+    monkeypatch.setattr(m, "_interrupt_gpu_comfy", lambda job: interrupts.append(job["id"]))
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cookie = "jt_session=" + m._encode_session_cookie("gpu-queue-creator-session-123")
+
+    def req(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs = {"Cookie": cookie}
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        if raw is not None:
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Length"] = str(len(raw))
+        conn.request(method, path, raw, hdrs)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    try:
+        base_body = {
+            "workflow": "anima02", "prompt": "1girl, solo", "width": 768, "height": 1024,
+            "batch": 1, "style_id": "original_sketch", "mode": "original",
+        }
+        st1, d1 = req("POST", "/api/generate", {**base_body, "generation_backend": "gpu", "client_request_id": "gq-1"})
+        assert st1 == 200 and d1["status"] == "running"
+
+        st2, d2 = req("POST", "/api/generate", {**base_body, "generation_backend": "gpu", "client_request_id": "gq-2"})
+        assert st2 == 200 and d2["status"] == "queued" and d2["queue_position"] == 1
+        assert m._jobs[d2["job_id"]]["creator_queued"] is True
+
+        st3, d3 = req("POST", "/api/generate", {**base_body, "generation_backend": "gpu", "client_request_id": "gq-3"})
+        assert st3 == 200 and d3["status"] == "queued" and d3["queue_position"] == 2
+
+        # Cloud channel stays completely independent of GPU busy/queued state
+        stc, dc = req("POST", "/api/generate", {**base_body, "generation_backend": "cloud", "client_request_id": "cloud-independent-1"})
+        assert stc == 200 and dc["status"] == "running"
+        m._jobs[dc["job_id"]]["status"] = "done"
+
+        # Cancel queued job #3
+        st_cq, _ = req("POST", "/api/creator-queue", {"action": "cancel", "job_id": d3["job_id"]})
+        assert st_cq == 200
+        assert m._jobs[d3["job_id"]]["status"] == "cancelled"
+
+        # Cancel running GPU job #1 -> dispatches queued job #2 FIFO
+        st_cr, _ = req("POST", "/api/creator-queue", {"action": "cancel_running", "job_id": d1["job_id"]})
+        assert st_cr == 200
+        assert m._jobs[d1["job_id"]]["status"] == "cancelled"
+        deadline = time.time() + 3
+        while time.time() < deadline and d2["job_id"] not in started_jobs:
+            time.sleep(0.05)
+        assert d1["job_id"] in interrupts
+        assert d2["job_id"] in started_jobs
+        assert m._jobs[d2["job_id"]]["status"] == "running"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_gpu_wait_progress_fast_fails_when_pid_missing(tmp_path, monkeypatch):
+    import pytest
+    m = _load_server()
+    monkeypatch.setattr(m.time, "sleep", lambda _: None)
+
+    def fake_http_json(url, data=None, timeout=30):
+        if url.endswith("/queue"):
+            return {"queue_running": [], "queue_pending": []}
+        return {}
+
+    monkeypatch.setattr(m, "http_json", fake_http_json)
+    job = {"id": "j-missing", "progress_pct": 0}
+    with pytest.raises(RuntimeError, match="已丢失"):
+        m._wait_progress(job, "pid-gone", 0, 1, timeout=1800, comfy_url="http://127.0.0.1:28198")
+    with pytest.raises(RuntimeError, match="已丢失"):
+        m._comfy_wait_history(job, "pid-gone", "http://127.0.0.1:28198", timeout=2400)
+
+
+def test_qwen21_gpu_workflow_t2i_i2i_and_health(tmp_path, monkeypatch):
+    m = _load_server()
+    t2i_graph, t2i_seed, (tw, th) = m.gpu_build_qwen21_graph("a girl by the window", None, "3:4", 12345)
+    assert t2i_seed == 12345 and (tw, th) == (896, 1184)
+    assert t2i_graph["5"]["class_type"] == "EmptyLatentImage"
+    assert t2i_graph["10"]["class_type"] == "ViggleTurboSigmas"
+
+    i2i_graph, i2i_seed, (iw, ih) = m.gpu_build_qwen21_graph("change coat to red", "ref.png", "1:1", 0)
+    assert i2i_seed > 0 and (iw, ih) == (0, 0)
+    assert i2i_graph["5"]["class_type"] == "LoadImage" and i2i_graph["5"]["inputs"]["image"] == "ref.png"
+    assert i2i_graph["6"]["inputs"]["images.image_1"] == ["5", 0]
+
+    monkeypatch.setattr(m, "_jobs", {})
+    monkeypatch.setattr(m, "save_jobs", lambda: None)
+    monkeypatch.setattr(m, "run_job", lambda job: None)
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    cookie = "jt_session=" + m._encode_session_cookie("qwen21-gpu-session-123456")
+
+    def req(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs = {"Cookie": cookie}
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        if raw is not None:
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Length"] = str(len(raw))
+        conn.request(method, path, raw, hdrs)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    try:
+        st_h, health = req("GET", "/api/health")
+        assert st_h == 200 and health["gpu_comfy_ok"] is False and "未配置" in health["gpu_error"]
+        assert health["gpu_waiting"] == 0 and health["gpu_running"] == 0
+
+        monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+        st1, d1 = req("POST", "/api/image-edit-generate", {
+            "workflow": "qwen21_gpu", "params": {"prompt": "test t2i", "aspect_ratio": "1:1", "seed": 42},
+            "media": {}, "client_request_id": "qwen21-1",
+        })
+        assert st1 == 200 and d1["status"] == "running"
+        st2, d2 = req("POST", "/api/image-edit-generate", {
+            "workflow": "qwen21_gpu", "params": {"prompt": "test t2i 2", "aspect_ratio": "3:4", "seed": 43},
+            "media": {}, "client_request_id": "qwen21-2",
+        })
+        assert st2 == 200 and d2["status"] == "queued" and d2["generation_backend"] == "gpu"
+        st_q, q = req("GET", "/api/image-edit-queue")
+        assert st_q == 200 and q["gpu_running"] == 1 and q["gpu_waiting"] == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()

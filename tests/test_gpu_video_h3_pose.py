@@ -331,3 +331,76 @@ def test_video_page_contains_gpu_channel_switch():
     assert "⚡ 云实例（免积分）" in html
     assert "generation_backend:videoBackendOf(workflow,state)" in html
     assert "backend=query.get('backend')" in html
+
+
+def test_gpu_video_fifo_queue_cancel_and_creator_sharing(tmp_path, monkeypatch):
+    m = _load_server()
+    monkeypatch.setattr(m, "_jobs", {})
+    monkeypatch.setattr(m, "save_jobs", lambda: None)
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+    started = []
+    interrupts = []
+    monkeypatch.setattr(m, "run_job", lambda job: started.append(job["id"]))
+    monkeypatch.setattr(m, "_interrupt_gpu_comfy", lambda job: interrupts.append(job["id"]))
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), m.Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    session_id = "gpu-video-queue-session-abcdef"
+    cookie = "jt_session=" + m._encode_session_cookie(session_id)
+    vid_tok = m.issue_upload_capability("src.mp4", "h3_pose", "source_video", "video", "src.mp4", session_id, backend="gpu")
+    img_tok = m.issue_upload_capability("person.png", "h3_pose", "person_image", "image", "person.png", session_id, backend="gpu")
+
+    def req(method, path, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        hdrs = {"Cookie": cookie}
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        if raw is not None:
+            hdrs["Content-Type"] = "application/json"
+            hdrs["Content-Length"] = str(len(raw))
+        conn.request(method, path, raw, hdrs)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return resp.status, data
+
+    payload = {
+        "workflow": "h3_pose", "generation_backend": "gpu", "prompt": "",
+        "media": {"source_video": vid_tok, "person_image": img_tok},
+        "params": {"keep_background": True, "mode": "single", "duration": 2.0, "width": 512, "height": 896, "seed": 42, "control_strength": 0.8},
+    }
+    try:
+        st1, d1 = req("POST", "/api/video-generate", {**payload, "client_request_id": "gv-1"})
+        assert st1 == 200 and d1["status"] == "running"
+
+        # 2nd video GPU job queues instead of 429
+        st2, d2 = req("POST", "/api/video-generate", {**payload, "client_request_id": "gv-2"})
+        assert st2 == 200 and d2["status"] == "queued" and d2["generation_backend"] == "gpu" and d2["queue_position"] == 1
+
+        # 3rd creator GPU job joins the shared GPU FIFO queue at position 2
+        st3, d3 = req("POST", "/api/generate", {
+            "workflow": "anima02", "prompt": "1girl", "width": 768, "height": 1024,
+            "batch": 1, "style_id": "original_sketch", "mode": "original",
+            "generation_backend": "gpu", "client_request_id": "gv-creator-3",
+        })
+        assert st3 == 200 and d3["status"] == "queued" and d3["queue_position"] == 2
+
+        st_q, q = req("GET", "/api/video-queue")
+        assert st_q == 200 and q["running"] == 0 and q["gpu_running"] == 1 and q["gpu_waiting"] == 2
+        row1 = next(r for r in q["jobs"] if r["id"] == d1["job_id"])
+        row2 = next(r for r in q["jobs"] if r["id"] == d2["job_id"])
+        assert row1["cancellable"] is True
+        assert row2["position"] == 1 and row2["editable"] is True
+
+        # Cancel running video GPU job -> dispatches queued #2
+        st_cr, _ = req("POST", "/api/video-queue", {"job_id": d1["job_id"], "revision": 0, "action": "cancel_running"})
+        assert st_cr == 200
+        assert m._jobs[d1["job_id"]]["status"] == "cancelled"
+        deadline = time.time() + 3
+        while time.time() < deadline and d2["job_id"] not in started:
+            time.sleep(0.05)
+        assert d1["job_id"] in interrupts
+        assert d2["job_id"] in started
+    finally:
+        srv.shutdown()
+        srv.server_close()

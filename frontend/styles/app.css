@@ -101,6 +101,7 @@ body.singularity>.app-shell>.topbar .scene-menu-anchor{flex-direction:column}
 body.singularity>.app-shell>.topbar .scene-menu-toggle::after{margin-left:auto}
 body.singularity>.app-shell>.topbar .scene-menu{top:calc(100% + 6px);left:0;right:0}
 body.singularity>.app-shell>.topbar .side-spacer{flex:1;order:7}
+body.singularity>.app-shell>.topbar .gpu-pill{order:8}
 body.singularity>.app-shell>.topbar .side-quota{order:8;display:grid;gap:8px;margin-bottom:6px;padding:12px;border:1px solid var(--line);border-radius:12px;background:rgba(255,236,214,.03)}
 .side-quota-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;font-size:12px;color:var(--text-2)}
 .side-quota-row b{font:600 13px/1 var(--mono);color:var(--text);overflow-wrap:anywhere;text-align:right}
@@ -351,3 +352,16 @@ body.singularity .account-admin-login{margin:0;padding:8px 0;font-size:12px;colo
 .admin-showcase-card input[type=text]{width:100%;min-height:36px;box-sizing:border-box}
 .admin-showcase-actions{display:flex;flex-wrap:wrap;gap:6px}
 .admin-showcase-actions button{flex:1 1 auto;min-height:32px;padding:0 10px;font-size:12px;white-space:nowrap}
+/* Cloud GPU instance status pill in the sidebar/topbar (2026-11-27). */
+body.singularity>.app-shell>.topbar .gpu-pill{order:7;display:inline-flex;align-items:center;gap:8px;width:100%;min-height:34px;margin:0 0 6px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:rgba(255,236,214,.03);color:var(--text-2);font-size:12px;cursor:pointer;text-align:left;transition:border-color .15s,background .15s}
+body.singularity>.app-shell>.topbar .gpu-pill:hover{border-color:var(--line-3);color:var(--text)}
+body.singularity>.app-shell>.topbar .gpu-pill[hidden]{display:none}
+.gpu-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#888}
+.gpu-pill[data-state=online] .gpu-dot{background:#52d18a;box-shadow:0 0 8px rgba(82,209,138,.65)}
+.gpu-pill[data-state=busy] .gpu-dot{background:#ffb24c;box-shadow:0 0 8px rgba(255,178,76,.75);animation:gpu-pulse 1.4s ease-in-out infinite}
+.gpu-pill[data-state=offline]{border-color:rgba(255,110,90,.32)!important;color:#ffb4a8}
+.gpu-pill[data-state=offline] .gpu-dot{background:#ff6e5a;box-shadow:0 0 8px rgba(255,110,90,.7)}
+.gpu-pill>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@keyframes gpu-pulse{0%,100%{opacity:1}50%{opacity:.4}}
+@media(max-width:1320px){body.singularity>.app-shell>.topbar .gpu-pill{justify-content:center;padding:0;min-height:36px}body.singularity>.app-shell>.topbar .gpu-pill>span{display:none}}
+@media(max-width:760px){body.singularity>.app-shell>.topbar .gpu-pill{width:auto;min-width:34px;margin:0;border:0;background:transparent}}

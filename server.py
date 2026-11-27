@@ -1349,6 +1349,8 @@ def public_workflow(w):
         "prompt_hint": w.get("prompt_hint"),
         "prompt_presets": public_prompt_presets(w.get("prompt_presets")),
     }
+    if w.get("gpu_only"):
+        result["gpu_only"] = True
     return _json_safe_integer_metadata(result)
 
 
@@ -4261,15 +4263,59 @@ def _normalize_gpu_h3_graph(graph, describe=False):
     return out
 
 
+def _interrupt_gpu_comfy(job):
+    """Best-effort abort of a running or pending job on cloud GPU ComfyUI."""
+    if not GPU_COMFY_URL:
+        return
+    base = GPU_COMFY_URL.rstrip("/")
+    pids = [str(p) for p in (job.get("prompt_ids") or []) if p]
+    if job.get("comfy_prompt_id") and str(job["comfy_prompt_id"]) not in pids:
+        pids.append(str(job["comfy_prompt_id"]))
+    if pids:
+        try:
+            http_json(base + "/queue", {"delete": pids}, timeout=5)
+        except Exception:
+            pass
+    try:
+        http_json(base + "/interrupt", {}, timeout=5)
+    except Exception:
+        pass
+
+
+def _comfy_queue_missing(base, pid):
+    """Return True if ComfyUI /queue is reachable and confirms pid is absent."""
+    try:
+        q = http_json(f"{base}/queue", timeout=5)
+    except Exception:
+        return False
+    if not isinstance(q, dict) or ("queue_running" not in q and "queue_pending" not in q):
+        return False
+    active = set()
+    for bucket in (q.get("queue_running") or [], q.get("queue_pending") or []):
+        for row in bucket:
+            if isinstance(row, (list, tuple)) and len(row) >= 2 and row[1]:
+                active.add(str(row[1]))
+    return str(pid) not in active
+
+
 def _comfy_wait_history(job, pid, comfy_url, timeout=2400, progress_start=10, progress_end=92):
     """Poll ComfyUI /history/{pid} until completion and return node outputs."""
     base = comfy_url.rstrip("/")
     started = time.time()
     deadline = started + timeout
+    conn_failures = 0
+    missing_checks = 0
+    polls = 0
     while time.time() < deadline:
+        if job.get("cancel_requested"):
+            raise ProviderTaskCancelled("用户已取消云实例任务")
         try:
             h = http_json(f"{base}/history/{pid}", timeout=30)
+            conn_failures = 0
         except Exception:
+            conn_failures += 1
+            if conn_failures >= 6:
+                raise RuntimeError("云实例连接中断，请确认实例已开机且隧道正常")
             h = {}
         if pid in h:
             entry = h[pid]
@@ -4279,6 +4325,21 @@ def _comfy_wait_history(job, pid, comfy_url, timeout=2400, progress_start=10, pr
                 return entry.get("outputs") or {}
             if st.get("status_str") == "error" or st.get("error"):
                 raise RuntimeError(f"ComfyUI execution error: {json.dumps(st, ensure_ascii=False)[:300]}")
+        elif not h and conn_failures == 0:
+            polls += 1
+            if polls >= 2 and polls % 2 == 0:
+                if _comfy_queue_missing(base, pid):
+                    try:
+                        h2 = http_json(f"{base}/history/{pid}", timeout=5)
+                    except Exception:
+                        h2 = {}
+                    if pid in h2:
+                        continue
+                    missing_checks += 1
+                    if missing_checks >= 3:
+                        raise RuntimeError("云实例任务已丢失或 ComfyUI 已重启，请重新提交")
+                else:
+                    missing_checks = 0
         v, m = _progress.get(pid, (0, 1))
         if m > 1:
             ratio = min(1.0, max(0.0, v / m))
@@ -4406,6 +4467,108 @@ def gpu_run_h3_pose(job, jobdir, w):
     return job["images"]
 
 
+QWEN21_ASPECT_SIZES = {
+    "1:1": (1024, 1024),
+    "3:4": (896, 1184),
+    "4:3": (1184, 896),
+    "9:16": (768, 1344),
+    "16:9": (1344, 768),
+}
+
+
+def gpu_build_qwen21_graph(prompt, source_image_name=None, aspect_ratio="1:1", seed=0):
+    """Build 6-step Viggle Qwen-Image-2.1 T2I or I2I graph for RTX 4090 GPU instance."""
+    seed_val = int(seed or 0)
+    if seed_val <= 0:
+        seed_val = secrets.randbelow(2**31 - 1) + 1
+    w, h = QWEN21_ASPECT_SIZES.get(str(aspect_ratio or "1:1"), (1024, 1024))
+    graph = {
+        "1": {"class_type": "UNETLoader", "inputs": {
+            "unet_name": "Qwen-Image-2.1-viggle-turbo-v0.3-6step-int8_convrot.safetensors",
+            "weight_dtype": "default",
+        }},
+        "2": {"class_type": "QwenImage21Cache", "inputs": {
+            "model": ["1", 0], "device": "auto", "dtype": "default",
+        }},
+        "3": {"class_type": "CLIPLoader", "inputs": {
+            "clip_name": "qwen3vl_8b_int8_convrot.safetensors",
+            "type": "qwen_image", "device": "default",
+        }},
+        "4": {"class_type": "VAELoader", "inputs": {
+            "vae_name": "qwen_image_2.1_vae_bf16.safetensors",
+        }},
+        "7": {"class_type": "BasicGuider", "inputs": {"model": ["2", 0], "conditioning": ["6", 0]}},
+        "8": {"class_type": "RandomNoise", "inputs": {"noise_seed": seed_val}},
+        "9": {"class_type": "KSamplerSelect", "inputs": {"sampler_name": "euler"}},
+        "10": {"class_type": "ViggleTurboSigmas", "inputs": {
+            "latent": ["5", 0] if not source_image_name else ["6", 2],
+            "nodes": "1.0, 0.9375, 0.875, 0.75, 0.5, 0.25",
+        }},
+        "11": {"class_type": "SamplerCustomAdvanced", "inputs": {
+            "noise": ["8", 0], "guider": ["7", 0], "sampler": ["9", 0], "sigmas": ["10", 0],
+            "latent_image": ["5", 0] if not source_image_name else ["6", 2],
+        }},
+        "12": {"class_type": "VAEDecode", "inputs": {"samples": ["11", 0], "vae": ["4", 0]}},
+        "13": {"class_type": "SaveImage", "inputs": {"images": ["12", 0], "filename_prefix": "jt_qwen21"}},
+    }
+    if source_image_name:
+        graph["5"] = {"class_type": "LoadImage", "inputs": {"image": str(source_image_name)}}
+        graph["6"] = {"class_type": "TextEncodeQwenImage21", "inputs": {
+            "clip": ["3", 0], "images.image_1": ["5", 0], "vae": ["4", 0],
+            "prompt": str(prompt or ""), "negative_prompt": "", "resolution": 1024,
+        }}
+    else:
+        graph["5"] = {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}}
+        graph["6"] = {"class_type": "TextEncodeQwenImage21", "inputs": {
+            "clip": ["3", 0],
+            "prompt": str(prompt or ""), "negative_prompt": "", "resolution": 1024,
+        }}
+    return graph, seed_val, (0, 0) if source_image_name else (w, h)
+
+
+def gpu_run_qwen21(job, jobdir, w):
+    """Run Qwen-Image-2.1 6-step T2I/I2I workflow on cloud GPU ComfyUI."""
+    comfy_url = _comfy_url_for("gpu")
+    if not comfy_url:
+        raise RuntimeError("云 GPU 实例未配置或未连接")
+    jobdir = pathlib.Path(jobdir)
+    jobdir.mkdir(parents=True, exist_ok=True)
+    media, params = normalize_rh_workflow_inputs(w, job.get("provider_media") or {}, job.get("params") or {})
+    prompt_text = str(params.get("prompt") or job.get("prompt") or "").strip()
+    source_image = media.get("source_image")
+    aspect_ratio = str(params.get("aspect_ratio") or "1:1")
+    seed_in = int(params.get("seed") or job.get("seed") or 0)
+    graph, seed_used, (gw, gh) = gpu_build_qwen21_graph(prompt_text, source_image, aspect_ratio, seed_in)
+    job["seed"] = seed_used
+    if gw and gh:
+        job["width"], job["height"] = gw, gh
+    job["submit_started"] = time.time()
+    job["provider_status"] = "GPU_RUNNING"
+    job["progress_pct"] = 5
+    pid = submit_job({"prompt": graph}, comfy_url=comfy_url)
+    job["prompt_ids"].append(pid)
+    job["comfy_prompt_id"] = pid
+    imgs = _wait_progress(job, pid, 0, 1, timeout=600, comfy_url=comfy_url)
+    out = jobdir / f"{pid}_0.png"
+    fetch_preview_and_save(imgs[0], out, comfy_url=comfy_url)
+    job["provider_finished"] = time.time()
+    job["images"] = [{
+        "url": f"/api/image/{job['id']}/{out.name}",
+        "file": out.name,
+        "file_type": "image/png",
+        "size": out.stat().st_size,
+        "remote": False,
+        "archive_status": "ready",
+        "stage_label": "Qwen 2.1 · 4090" + (" 图生图" if source_image else " 文生图"),
+        "comfy_filename": imgs[0]["filename"],
+        "comfy_subfolder": imgs[0].get("subfolder", ""),
+        "comfy_type": imgs[0].get("type", "output"),
+    }]
+    job["download_finished"] = time.time()
+    job["progress_pct"] = 100
+    return job["images"]
+
+
 def rh_submit_h3_multi(job, w):
     builders = {'h3_remix_full':rh_build_h3_remix_graph, 'h3_reference_optimized':rh_build_h3_optimized_graph}
     graph = builders.get(w.get('id'), rh_build_h3_graph)(job, w)
@@ -4458,10 +4621,31 @@ def rh_run_video(job, w):
     raise RuntimeError("RH video task timeout")
 
 
-def _video_waiting():
-    return sorted((j for j in _jobs.values() if j.get('video_queued') and j.get('status') == 'queued'),
-                  key=lambda j: (j.get('queue_order', j['created']),
-                                 j.get('queue_slot_created', j['created']), j.get('queue_slot_id', j['id'])))
+def _video_waiting(backend=None):
+    return sorted(
+        (
+            j for j in _jobs.values()
+            if j.get('video_queued') and j.get('status') == 'queued'
+            and (backend is None or j.get('generation_backend', 'cloud') == backend)
+        ),
+        key=lambda j: (j.get('queue_order', j['created']),
+                       j.get('queue_slot_created', j['created']), j.get('queue_slot_id', j['id'])))
+
+
+def _gpu_waiting():
+    return sorted(
+        (
+            j for j in _jobs.values()
+            if j.get('generation_backend') == 'gpu'
+            and j.get('status') == 'queued'
+            and (j.get('creator_queued') or j.get('video_queued'))
+        ),
+        key=lambda j: (j.get('queue_order', j.get('created', 0)), j.get('created', 0), j.get('id', '')),
+    )
+
+
+def _gpu_slot_used(job):
+    return job.get('generation_backend') == 'gpu' and job.get('status') in ('running', 'recovering')
 
 
 def normalize_video_thumbnail(value):
@@ -4491,7 +4675,7 @@ def dispatch_video_queue():
         if _release_draining:
             return
         free = max(0, VIDEO_MAX_CONCURRENT - sum(bool(_cloud_slot_used(j)) for j in _jobs.values()))
-        for job in _video_waiting():
+        for job in _video_waiting('cloud'):
             if free <= 0:
                 break
             if time.time() >= job.get('queue_media_expires', 0):
@@ -4517,7 +4701,11 @@ def dispatch_video_queue():
                 raise
             free -= 1
         creator_waiting = sorted(
-            (j for j in _jobs.values() if j.get('creator_queued') and j.get('status') == 'queued'),
+            (
+                j for j in _jobs.values()
+                if j.get('creator_queued') and j.get('status') == 'queued'
+                and j.get('generation_backend', 'cloud') == 'cloud'
+            ),
             key=lambda j: (j.get('queue_order', j.get('created', 0)), j.get('created', 0), j.get('id', '')),
         )
         for job in creator_waiting:
@@ -4541,6 +4729,34 @@ def dispatch_video_queue():
                 save_jobs()
                 raise
             free -= 1
+        free_gpu = max(0, 1 - sum(bool(_gpu_slot_used(j)) for j in _jobs.values()))
+        for job in _gpu_waiting():
+            if free_gpu <= 0:
+                break
+            if job.get('video_queued') and time.time() >= job.get('queue_media_expires', 0):
+                job.update(status='error', error='排队素材已过期，请重新上传后提交', provider_status='QUEUE_EXPIRED')
+                if _membership.enabled and job.get('membership_reserved'):
+                    _membership.settle(job)
+                save_jobs()
+                continue
+            if _membership.enabled and job.get('membership_reserved'):
+                try:
+                    _membership.store.start_job(job['id'])
+                except MembershipError as error:
+                    if error.code != 'concurrency_limit':
+                        job.update(status='error', error=str(error), provider_status='MEMBERSHIP_REJECTED')
+                        _membership.settle(job)
+                        save_jobs()
+                    continue
+            job.update(status='running', provider_status='GPU_SUBMITTING', dispatch_started=time.time())
+            save_jobs()
+            try:
+                threading.Thread(target=run_job, args=(job,), daemon=True).start()
+            except Exception:
+                job.update(status='queued', provider_status='QUEUED', dispatch_started=None)
+                save_jobs()
+                raise
+            free_gpu -= 1
 
 
 def video_queue_loop():
@@ -4821,8 +5037,10 @@ def showcase_admin(actor, body, action='showcase'):
 
 def video_queue_snapshot(session_id, page='video'):
     with _lock_jobs:
-        waiting = _video_waiting()
-        positions = {j['id']: i + 1 for i, j in enumerate(waiting)}
+        cloud_waiting = _video_waiting('cloud')
+        gpu_waiting = _gpu_waiting()
+        positions = {j['id']: i + 1 for i, j in enumerate(cloud_waiting)}
+        positions.update({j['id']: i + 1 for i, j in enumerate(gpu_waiting)})
         own = [j for j in _jobs.values() if j.get('style_id') == page and session_owns_record(session_id, j)
                and not (j.get('task_cleared') and video_ui_terminal(j))]
         cutoff = time.time() - HISTORY_RETENTION_SECONDS
@@ -4840,14 +5058,16 @@ def video_queue_snapshot(session_id, page='video'):
             row.update(media=public_job_media(j.get('media')), params=public_job_params(j),
                        error=public_job_error(j), position=positions.get(j['id']),
                        editable=j.get('status') == 'queued', queue_hold=bool(j.get('queue_hold')))
-            row.update(cancellable=j.get('generation_backend') == 'cloud' and j.get('status') in ('running','recovering'),
+            row.update(cancellable=j.get('generation_backend') in ('cloud', 'gpu') and j.get('status') in ('running','recovering'),
                        cancel_requested=bool(j.get('cancel_requested')), cancel_note=j.get('cancel_note'),
                        cancel_confirmed=bool(j.get('cancel_confirmed_at')),
                        gallery_cleared=bool(j.get('gallery_cleared')), redoable=video_redoable(j))
             row['thumbnails'] = public_video_thumbnails(j)
             rows.append(row)
         return {'jobs': rows, 'running': sum(bool(_cloud_slot_used(j)) for j in _jobs.values()),
-                'waiting': len(waiting), 'limit': VIDEO_MAX_CONCURRENT, 'draining': bool(_release_draining)}
+                'waiting': len(cloud_waiting), 'limit': VIDEO_MAX_CONCURRENT,
+                'gpu_running': sum(bool(_gpu_slot_used(j)) for j in _jobs.values()),
+                'gpu_waiting': len(gpu_waiting), 'draining': bool(_release_draining)}
 
 
 def video_redo_draft(session_id, job_id, page='video'):
@@ -4921,39 +5141,56 @@ def video_redo_draft(session_id, job_id, page='video'):
 
 def edit_video_queue(session_id, body, page='video'):
     """Only the owner can edit a not-yet-dispatched job; races fail closed."""
+    interrupt_job = None
     with _admission_lock, _lock_jobs:
         job = _jobs.get(str(body.get('job_id', '')))
-        if not job or not job.get('video_queued') or job.get('style_id') != page or not session_owns_record(session_id, job):
+        action = body.get('action')
+        allowed_gpu_running = action == 'cancel_running' and job and job.get('generation_backend') == 'gpu'
+        if not job or (not job.get('video_queued') and not allowed_gpu_running) or job.get('style_id') != page or not session_owns_record(session_id, job):
             raise LookupError('任务不存在')
-        if body.get('action') == 'cancel_running':
-            if job.get('generation_backend') != 'cloud' or job.get('status') not in ('running','recovering'):
-                raise ValueError('任务已结束或不支持云端取消，请刷新查看结果')
+        if action == 'cancel_running':
+            if job.get('generation_backend') not in ('cloud', 'gpu') or job.get('status') not in ('running', 'recovering'):
+                raise ValueError('任务已结束或不支持取消，请刷新查看结果')
             if job.get('cancel_requested'):
                 return
             if body.get('revision') != job.get('queue_revision', 0):
                 raise ValueError('任务已更新，请刷新后重试')
             before = dict(job)
-            job.update(cancel_requested=True, cancel_requested_at=time.time(),
-                       cancel_note='等待云端确认取消；确认前仍占用并发名额',
-                       queue_revision=job.get('queue_revision', 0)+1)
+            if job.get('generation_backend') == 'gpu':
+                job.update(cancel_requested=True, cancel_requested_at=time.time(),
+                           status='cancelled', provider_status='CANCELLED', error=None,
+                           cancel_confirmed_at=time.time(),
+                           cancel_note='已通知云实例中断当前任务',
+                           queue_revision=job.get('queue_revision', 0) + 1)
+                interrupt_job = dict(job)
+            else:
+                job.update(cancel_requested=True, cancel_requested_at=time.time(),
+                           cancel_note='等待云端确认取消；确认前仍占用并发名额',
+                           queue_revision=job.get('queue_revision', 0)+1)
             try:
                 save_jobs()
             except Exception:
                 job.clear(); job.update(before)
                 raise
+            if interrupt_job and job.get('membership_reserved'):
+                _membership.settle(job)
+            if interrupt_job:
+                threading.Thread(target=_interrupt_gpu_comfy, args=(interrupt_job,), daemon=True).start()
+                threading.Thread(target=dispatch_video_queue, daemon=True).start()
             return
         if job['status'] != 'queued':
             raise ValueError('任务已经开始或结束，不能再编辑或取消排队')
         if body.get('revision') != job.get('queue_revision', 0):
             raise ValueError('任务已更新，请刷新队列后重试')
-        before = {j['id']: dict(j) for j in _video_waiting()}
+        job_backend = job.get('generation_backend', 'cloud')
+        before = {j['id']: dict(j) for j in _video_waiting(job_backend)}
         action = body.get('action')
         if action == 'cancel':
-            job.update(status='cancelled', provider_status='CANCELLED', error=None)
+            job.update(status='cancelled', provider_status='CANCELLED', error=None, cancel_confirmed_at=time.time())
         elif action in ('top', 'up', 'down'):
             # Reassign only this owner's existing slots, leaving every other
             # account's position and optimistic revision untouched.
-            rows = [row for row in _video_waiting() if row.get('style_id') == page and session_owns_record(session_id, row)]
+            rows = [row for row in _video_waiting(job_backend) if row.get('style_id') == page and session_owns_record(session_id, row)]
             slots = [(row.get('queue_order', row['created']), row.get('queue_slot_created', row['created']),
                       row.get('queue_slot_id', row['id'])) for row in rows]
             index = rows.index(job)
@@ -4989,6 +5226,8 @@ def edit_video_queue(session_id, body, page='video'):
                 _jobs[jid].clear()
                 _jobs[jid].update(previous)
             raise
+        if action == 'cancel' and job.get('membership_reserved'):
+            _membership.settle(job)
 
 
 def run_job(job):
@@ -5023,8 +5262,12 @@ def run_job(job):
         elif generation_backend == "gpu":
             if w.get("kind") == "video" and (w.get("h3_pose_task") or w.get("id") == "h3_pose"):
                 gpu_run_h3_pose(job, jobdir, w)
+            elif w.get("gpu_only") or w.get("id") == "qwen21_gpu":
+                gpu_run_qwen21(job, jobdir, w)
             else:
                 local_run_image(job, jobdir, w)
+            if job.get("cancel_requested"):
+                raise ProviderTaskCancelled("用户已取消云实例任务")
             job["status"] = "done"
             job["progress_pct"] = 100
             job["provider_status"] = "GPU_DONE"
@@ -5047,14 +5290,14 @@ def run_job(job):
         job["error"] = None
         if job.get('rh_task_id'):
             schedule_cloud_recovery(job)
-        elif job.get('video_queued'):
+        elif job.get('video_queued') and job.get('generation_backend', 'cloud') == 'cloud':
             job.update(status='error', queue_hold=True, error='提交结果未确认，正在核对云端占位')
     except Exception as e:
         job["status"] = "error"
         job["error"] = str(e)[:500]
         if job.get('generation_backend') in ('local', 'gpu') and str(e).startswith('ComfyUI execution error:'):
             job['provider_failure_confirmed_at'] = time.time()
-        if job.get('video_queued') and job.get('submit_started') and not job.get('rh_task_id') and not isinstance(e, ProviderTaskFailed):
+        if job.get('video_queued') and job.get('generation_backend', 'cloud') == 'cloud' and job.get('submit_started') and not job.get('rh_task_id') and not isinstance(e, ProviderTaskFailed):
             job['queue_hold'] = True
         if job.get("generation_backend") == "api":
             job["provider_status"] = "API_ERROR"
@@ -5063,7 +5306,7 @@ def run_job(job):
         save_jobs()
     if job.get("membership_reserved"):
         _membership.settle(job)
-    if job.get("generation_backend", "cloud") == "cloud":
+    if job.get("generation_backend", "cloud") in ("cloud", "gpu"):
         threading.Thread(target=dispatch_video_queue, daemon=True).start()
     if job.get("status") == "done" and job.get("generation_backend") in ("local", "gpu"):
         threading.Thread(target=archive_local_originals, args=(job,), daemon=True).start()
@@ -5072,10 +5315,19 @@ def _wait_progress(job, pid, img_index, total, timeout=1800, comfy_url=None):
     """Poll ComfyUI history; reserve the final 10% for result transfer."""
     base = (comfy_url or COMFY_URL).rstrip("/")
     deadline = time.time() + timeout
+    conn_failures = 0
+    missing_checks = 0
+    polls = 0
     while time.time() < deadline:
+        if job.get("cancel_requested"):
+            raise ProviderTaskCancelled("用户已取消云实例任务")
         try:
             h = http_json(f"{base}/history/{pid}", timeout=30)
+            conn_failures = 0
         except Exception:
+            conn_failures += 1
+            if conn_failures >= 6:
+                raise RuntimeError("云实例连接中断，请确认实例已开机且隧道正常")
             h = {}
         if pid in h:
             entry = h[pid]
@@ -5090,6 +5342,21 @@ def _wait_progress(job, pid, img_index, total, timeout=1800, comfy_url=None):
                     return imgs
             if st.get("status_str") == "error" or st.get("error"):
                 raise RuntimeError(f"ComfyUI execution error: {json.dumps(st, ensure_ascii=False)[:300]}")
+        elif not h and conn_failures == 0:
+            polls += 1
+            if polls >= 2 and polls % 2 == 0:
+                if _comfy_queue_missing(base, pid):
+                    try:
+                        h2 = http_json(f"{base}/history/{pid}", timeout=5)
+                    except Exception:
+                        h2 = {}
+                    if pid in h2:
+                        continue
+                    missing_checks += 1
+                    if missing_checks >= 3:
+                        raise RuntimeError("云实例任务已丢失或 ComfyUI 已重启，请重新提交")
+                else:
+                    missing_checks = 0
         v, m = _progress.get(pid, (0, 1))
         pct = (img_index + 0.88 * (v / m if m else 0)) / max(1, total) * 100
         job["progress_pct"] = round(min(pct, 99))
@@ -5760,18 +6027,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send(200, json.dumps(payload, separators=(",", ":")).encode())
         elif path == "/api/health":
             ok, msg = comfy_ok()
-            gpu_ok, _ = gpu_comfy_ok()
+            gpu_ok, gpu_msg = gpu_comfy_ok()
+            if gpu_ok:
+                gpu_error = None
+            elif not GPU_COMFY_URL:
+                gpu_error = "未配置云 GPU 实例"
+            else:
+                gpu_error = "实例未开机或连接超时（" + str(gpu_msg)[:120] + "）"
             dreamapi_status = dreamapi_transport_status()
+            with _lock_jobs:
+                gpu_running = sum(bool(_gpu_slot_used(j)) for j in _jobs.values())
+                gpu_waiting_cnt = len(_gpu_waiting())
             self._send(200, json.dumps({"ok": ok, "comfy": bool(ok), "local_comfy_ok": ok,
                                         "gpu_comfy_ok": gpu_ok,
+                                        "gpu_error": gpu_error,
                                         "dreamapi_configured": bool(DREAMAPI_KEY),
                                         **dreamapi_status,
                                         "dreamapi_contract_sha256": DREAMAPI_CONTRACT_SHA256,
                                         "draining": bool(_release_draining),
                                         "cloud_busy": self._running_job_id("cloud") is not None,
-                                        "gpu_busy": self._running_job_id("gpu") is not None,
+                                        "gpu_busy": gpu_running > 0,
+                                        "gpu_running": gpu_running,
+                                        "gpu_waiting": gpu_waiting_cnt,
                                         "local_busy": self._running_job_id("local") is not None,
-                                        "api_busy": self._running_job_id("api") is not None}).encode())
+                                        "api_busy": self._running_job_id("api") is not None}, ensure_ascii=False).encode())
         elif path == "/api/comfy/status":
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
             ok, control_ok, detail = comfy_status_detail()
@@ -5863,12 +6142,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "transfer_index", "transfer_total", "transfer_started", "transfer_finished",
                 )
                 j = {k: src.get(k) for k in allowed}
-                if src.get("creator_queued") and src.get("status") == "queued":
-                    c_wait = sorted(
-                        (row for row in _jobs.values() if row.get("creator_queued") and row.get("status") == "queued"),
-                        key=lambda row: (row.get("queue_order", row.get("created", 0)), row.get("created", 0), row.get("id", "")),
-                    )
-                    for idx_q, row_q in enumerate(c_wait, 1):
+                if src.get("status") == "queued" and (src.get("creator_queued") or src.get("video_queued")):
+                    if src.get("generation_backend", "cloud") == "gpu":
+                        q_wait = _gpu_waiting()
+                    else:
+                        q_wait = sorted(
+                            (
+                                row for row in _jobs.values()
+                                if row.get("creator_queued") and row.get("status") == "queued"
+                                and row.get("generation_backend", "cloud") == "cloud"
+                            ),
+                            key=lambda row: (row.get("queue_order", row.get("created", 0)), row.get("created", 0), row.get("id", "")),
+                        )
+                    for idx_q, row_q in enumerate(q_wait, 1):
                         if row_q.get("id") == src.get("id"):
                             j["queue_position"] = idx_q
                             break
@@ -5947,12 +6233,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     row.get("id"): idx_q
                     for idx_q, row in enumerate(
                         sorted(
-                            (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
+                            (
+                                r for r in _jobs.values()
+                                if r.get("creator_queued") and r.get("status") == "queued"
+                                and r.get("generation_backend", "cloud") == "cloud"
+                            ),
                             key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
                         ),
                         1,
                     )
                 }
+                creator_queue_positions.update({
+                    row.get("id"): idx_q for idx_q, row in enumerate(_gpu_waiting(), 1)
+                })
                 refines_by_parent = {}
                 if scope in (None, "creator"):
                     owned_by_id = {str(x.get("id") or ""): x for x in owned_sources if x.get("id")}
@@ -6304,16 +6597,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"error": "请选择图片"}, ensure_ascii=False).encode())
             if len(raw) > 30 * 1024 * 1024:
                 return self._send(400, json.dumps({"error": "图片超过30MB限制"}, ensure_ascii=False).encode())
+            upload_backend = "gpu" if w.get("gpu_only") else "cloud"
+            if upload_backend == "gpu" and not GPU_COMFY_URL:
+                return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
             session_id, cookie_header = self._upload_session(create=True)
             upload_quota = reserve_upload_attempt(session_id, len(raw))
             if self._upload_quota_rejection(upload_quota):
                 return
             try:
-                remote_name = rh_upload_file(raw, filename, ctype)
+                if upload_backend == "gpu":
+                    remote_name = comfy_upload_file(raw, filename, ctype, comfy_url=GPU_COMFY_URL)
+                else:
+                    remote_name = rh_upload_file(raw, filename, ctype)
                 upload_token = issue_upload_capability(
-                    remote_name, workflow_id, input_key, media_type, filename, session_id)
+                    remote_name, workflow_id, input_key, media_type, filename, session_id, backend=upload_backend)
             except Exception as error:
-                return self._send(502, json.dumps({"error": "云端上传失败，请稍后重试"}, ensure_ascii=False).encode())
+                return self._send(502, json.dumps({"error": "上传失败，请稍后重试"}, ensure_ascii=False).encode())
             headers = {"Set-Cookie": cookie_header} if cookie_header else None
             return self._send(200, json.dumps({
                 "uploadToken": upload_token, "filename": filename,
@@ -6329,12 +6628,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             w = WORKFLOWS.get(workflow_id)
             if not w or w.get("backend") != "runninghub" or w.get("kind") not in ("rh_workflow", "ai_app"):
                 return self._send(400, b'{"error":"unknown workflow"}')
+            expected_backend = "gpu" if w.get("gpu_only") else "cloud"
+            if expected_backend == "gpu" and not GPU_COMFY_URL:
+                return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
             session_id = self._require_session()
             if not session_id:
                 return
             try:
                 provider_media, public_media = resolve_upload_capabilities(
-                    w, body.get("media") or {}, session_id, body.get('params') or {})
+                    w, body.get("media") or {}, session_id, body.get('params') or {}, expected_backend=expected_backend)
                 _, trusted_params = normalize_rh_workflow_inputs(
                     w, public_media, body.get("params") or {})
             except ValueError as error:
@@ -6346,10 +6648,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             selection_snapshot = upload_bound_snapshot(
                 w, public_media, trusted_params, body.get("selection_snapshot"), "realism")
             request_sha256 = effective_request_sha256({
-                "workflow": workflow_id, "generation_backend": "cloud",
+                "workflow": workflow_id, "generation_backend": expected_backend,
                 "provider_media": provider_media, "params": trusted_params,
             })
-            with _admission_lock, _submit_locks["cloud"]:
+            with _admission_lock, _submit_locks[expected_backend]:
                 if _release_draining:
                     return self._release_in_progress()
                 decision, existing_job, session_hash = idempotency_decision(
@@ -6363,18 +6665,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     return self._send(409, json.dumps({
                         "error": "client_request_id already used with different request payload",
                     }).encode())
-                active_id = self._running_job_id("cloud")
-                if active_id:
-                    return self._send(429, json.dumps({
-                        "error": "云端已有任务正在运行，请等待完成后再提交",
-                    }, ensure_ascii=False).encode())
                 prompt = ""
                 for key in ("prompt", "instruction", "requirements", "text", "positive"):
                     if trusted_params.get(key) not in (None, ""):
                         prompt = str(trusted_params[key])
                         break
+                should_queue_gpu = False
+                next_order = None
+                gpu_pos = 1
+                if expected_backend == "gpu":
+                    with _lock_jobs:
+                        gpu_busy = any(_gpu_slot_used(r) for r in _jobs.values())
+                        gpu_wait = _gpu_waiting()
+                        own_gpu_wait = sum(1 for r in gpu_wait if session_owns_record(session_id, r))
+                        if (gpu_busy or gpu_wait) and (len(gpu_wait) >= VIDEO_QUEUE_LIMIT or own_gpu_wait >= VIDEO_QUEUE_SESSION_LIMIT):
+                            return self._send(429, json.dumps({
+                                "error": "云实例排队已满，请等待已有任务完成后再提交",
+                            }, ensure_ascii=False).encode())
+                        should_queue_gpu = gpu_busy or bool(gpu_wait)
+                        next_order = max((float(r.get("queue_order") if r.get("queue_order") is not None else r.get("created", 0)) for r in gpu_wait), default=0.0) + 1.0
+                        gpu_pos = len(gpu_wait) + 1
+                else:
+                    active_id = self._running_job_id("cloud")
+                    if active_id:
+                        return self._send(429, json.dumps({
+                            "error": "云端已有任务正在运行，请等待完成后再提交",
+                        }, ensure_ascii=False).encode())
+                now_ts = time.time()
+                job_id = uuid.uuid4().hex[:12]
                 job = {
-                    "id": uuid.uuid4().hex[:12], "workflow": workflow_id,
+                    "id": job_id, "workflow": workflow_id,
                     "prompt": prompt, "negative_prompt": str(trusted_params.get("negative") or ""),
                     "prompt_mode": "manual", "media": public_media,
                     "provider_media": provider_media, "params": trusted_params,
@@ -6384,22 +6704,46 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     "hd": trusted_params.get("hd", 0), "seed": trusted_params.get("seed", 0),
                     "seed_mode": "fixed" if trusted_params.get("seed") else "random",
                     "loras": {}, "lora_strengths": {}, "trigger": None, "translate": False,
-                    "status": "running", "progress": 0, "progress_pct": 0, "images": [],
-                    "prompt_ids": [], "error": None, "elapsed": None, "created": time.time(),
+                    "status": "queued" if should_queue_gpu else "running",
+                    "provider_status": "QUEUED" if should_queue_gpu else ("GPU_SUBMITTING" if expected_backend == "gpu" else None),
+                    "video_queued": bool(should_queue_gpu),
+                    "queue_order": next_order if should_queue_gpu else None,
+                    "queue_slot_created": now_ts if should_queue_gpu else None,
+                    "queue_slot_id": job_id if should_queue_gpu else None,
+                    "queue_revision": 0,
+                    "queue_media_expires": now_ts + UPLOAD_CAPABILITY_TTL,
+                    "progress": 0, "progress_pct": 0, "images": [],
+                    "prompt_ids": [], "error": None, "elapsed": None, "created": now_ts,
                     "wf_name": w["name"], "submit_started": None, "provider_started": None,
                     "provider_finished": None, "download_started": None, "download_finished": None,
                     "style_id": "realism", "style_variant": "default", "mode": "original",
-                    "generation_backend": "cloud", "sequence_mode": "off",
+                    "generation_backend": expected_backend, "sequence_mode": "off",
                     "selection_snapshot": selection_snapshot,
                     "client_request_id": client_request_id,
                     "request_session_hash": session_hash,
                     "effective_request_sha256": request_sha256,
                 }
                 quota_status = register_billable_job(job, session_id)
+                if (expected_backend == "gpu" and quota_status
+                        and quota_status.get("code") == "concurrency_limit" and not should_queue_gpu):
+                    job["id"] = uuid.uuid4().hex[:12]
+                    job["status"] = "queued"
+                    job["provider_status"] = "QUEUED"
+                    job["video_queued"] = True
+                    job["queue_order"] = next_order
+                    job["queue_slot_created"] = now_ts
+                    job["queue_slot_id"] = job["id"]
+                    should_queue_gpu = True
+                    quota_status = register_billable_job(job, session_id)
                 if self._billable_quota_rejection(quota_status):
                     return
+                if should_queue_gpu:
+                    return self._send(200, json.dumps({
+                        "job_id": job["id"], "status": "queued",
+                        "generation_backend": "gpu", "queue_position": gpu_pos,
+                    }).encode())
                 threading.Thread(target=run_job, args=(job,), daemon=True).start()
-                return self._send(200, json.dumps({"job_id": job["id"]}).encode())
+                return self._send(200, json.dumps({"job_id": job["id"], "status": "running"}).encode())
         if path == "/api/realcomic-upload":
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
             try:
@@ -6521,7 +6865,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         raise ValueError('无效的上传位置')
                     if upload_backend not in ('cloud', 'gpu'):
                         raise ValueError('无效的上传通道')
-                    if upload_backend == 'gpu' and w.get('id') != 'h3_pose':
+                    if upload_backend == 'gpu' and not (w.get('id') == 'h3_pose' or w.get('gpu_only')):
                         raise ValueError('该工作流暂不支持云实例')
                     if upload_backend == 'gpu' and not GPU_COMFY_URL:
                         raise ValueError('云 GPU 实例未配置或未连接')
@@ -6585,7 +6929,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 w = WORKFLOWS.get(workflow_id)
                 if not w or w.get("kind") != "video" or w.get("backend") != "runninghub":
                     return self._send(400, b'{"error":"unknown workflow"}')
-                if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and workflow_id != "h3_pose"):
+                if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and not (workflow_id == "h3_pose" or w.get("gpu_only"))):
                     return self._send(400, b'{"error":"unsupported backend"}')
                 if upload_backend == "gpu" and not GPU_COMFY_URL:
                     return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
@@ -6635,7 +6979,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 w = WORKFLOWS.get(workflow_id)
                 if not w or w.get("kind") != "video" or w.get("backend") != "runninghub":
                     return self._send(400, b'{"error":"unknown workflow"}')
-                if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and workflow_id != "h3_pose"):
+                if upload_backend not in ("cloud", "gpu") or (upload_backend == "gpu" and not (workflow_id == "h3_pose" or w.get("gpu_only"))):
                     return self._send(400, b'{"error":"unsupported backend"}')
                 if upload_backend == "gpu" and not GPU_COMFY_URL:
                     return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
@@ -6797,14 +7141,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             allowed_kinds = ('rh_workflow', 'ai_app') if task_page == 'realism' else ('video',)
             if w.get("kind") not in allowed_kinds or w.get("backend") != "runninghub":
                 return self._send(400, b'{"error":"not a video workflow"}')
-            generation_backend = str(body.get("generation_backend") or "cloud").strip().lower()
+            generation_backend = str(body.get("generation_backend") or ("gpu" if w.get("gpu_only") else "cloud")).strip().lower()
             if generation_backend not in ("cloud", "gpu"):
                 return self._send(400, b'{"error":"unknown generation_backend"}')
             if generation_backend == "gpu":
-                if task_page != "video" or wf != "h3_pose":
+                if not ((task_page == "video" and wf == "h3_pose") or w.get("gpu_only")):
                     return self._send(400, json.dumps({"error": "该工作流暂不支持云实例"}, ensure_ascii=False).encode())
                 if not GPU_COMFY_URL:
                     return self._send(503, json.dumps({"error": "云 GPU 实例未配置或未连接"}, ensure_ascii=False).encode())
+            elif w.get("gpu_only"):
+                return self._send(400, json.dumps({"error": "该工作流仅支持云实例运行"}, ensure_ascii=False).encode())
             prompt = str(body.get("prompt", "")).strip()
             if not prompt and task_page == 'video' and (w.get('rh_params') or {}).get('prompt', {}).get('required') is not False:
                 return self._send(400, b'{"error":"prompt empty"}')
@@ -6853,23 +7199,48 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         return self._send(409, json.dumps({
                             "error": "client_request_id already used with different request payload",
                         }).encode())
-                    if self._running_job_id("gpu"):
-                        return self._send(429, json.dumps({
-                            "error": "云实例已有任务正在运行，请等待完成后再提交",
-                        }, ensure_ascii=False).encode())
-                    job = {"id": uuid.uuid4().hex[:12], "workflow": wf, "prompt": prompt,
+                    with _lock_jobs:
+                        gpu_busy = any(_gpu_slot_used(r) for r in _jobs.values())
+                        gpu_wait = _gpu_waiting()
+                        own_gpu_wait = sum(session_owns_record(session_id, r) for r in gpu_wait)
+                        if (gpu_busy or gpu_wait) and (len(gpu_wait) >= VIDEO_QUEUE_LIMIT or own_gpu_wait >= VIDEO_QUEUE_SESSION_LIMIT):
+                            return self._send(429, json.dumps({
+                                "error": "云实例排队已满，请等待已有任务完成后再提交",
+                            }, ensure_ascii=False).encode())
+                        should_queue_gpu = gpu_busy or bool(gpu_wait)
+                        next_order = max((float(r.get("queue_order") if r.get("queue_order") is not None else r.get("created", 0)) for r in gpu_wait), default=0.0) + 1.0
+                        gpu_pos = len(gpu_wait) + 1
+                    original_expires = (redo.get('queue_media_expires', redo.get('created', 0) + UPLOAD_CAPABILITY_TTL)
+                                        if redo else None)
+                    if redo and public_media and time.time() >= original_expires:
+                        return self._send(410, json.dumps({'error':'原素材已过期，请重新上传素材后生成；原提示词和参数仍可查看'},ensure_ascii=False).encode())
+                    if redo:
+                        media_expires = original_expires if public_media else time.time() + UPLOAD_CAPABILITY_TTL
+                    else:
+                        with _upload_capabilities_lock:
+                            media_expires = min((_upload_capabilities.get(
+                                _upload_token_hash(str(submitted_media[key])), {}).get('expires', 0)
+                                for key in public_media), default=time.time() + UPLOAD_CAPABILITY_TTL)
+                    now_ts = time.time()
+                    jid = uuid.uuid4().hex[:12]
+                    job = {"id": jid, "workflow": wf, "prompt": prompt,
                        "negative_prompt": negative_prompt, "prompt_mode": "manual",
                        "media": public_media, "provider_media": provider_media,
                        "params": params,
                        "width": 0, "height": 0, "batch": 1, "hd": 0,
                        "seed": 0, "seed_mode": "random", "loras": {}, "lora_strengths": {},
                        "trigger": None, "translate": False,
-                       "status": "running", "provider_status": "GPU_SUBMITTING", "video_queued": False,
-                       "queue_order": None, "queue_revision": 0,
-                       "queue_media_expires": time.time() + UPLOAD_CAPABILITY_TTL,
+                       "status": "queued" if should_queue_gpu else "running",
+                       "provider_status": "QUEUED" if should_queue_gpu else "GPU_SUBMITTING",
+                       "video_queued": bool(should_queue_gpu),
+                       "queue_order": next_order if should_queue_gpu else None,
+                       "queue_slot_created": now_ts if should_queue_gpu else None,
+                       "queue_slot_id": jid if should_queue_gpu else None,
+                       "queue_revision": 0,
+                       "queue_media_expires": media_expires,
                        "progress": 0, "progress_pct": 0, "images": [],
                        "prompt_ids": [], "error": None, "elapsed": None,
-                       "created": time.time(), "wf_name": w["name"],
+                       "created": now_ts, "wf_name": w["name"],
                        "submit_started": None, "provider_started": None,
                        "provider_finished": None, "download_started": None,
                        "download_finished": None, "style_id": task_page, "mode": "original",
@@ -6883,14 +7254,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         job['redo_of'] = redo['id']
                         job['input_thumbnails'] = dict(redo.get('input_thumbnails') or {})
                         job['thumbnail_source_job'] = redo.get('thumbnail_source_job') or redo['id']
-                    if _membership.enabled:
+                    if _membership.enabled or should_queue_gpu:
                         quota_status = register_billable_job(job, session_id)
+                        if (_membership.enabled and quota_status
+                                and quota_status.get("code") == "concurrency_limit" and not should_queue_gpu):
+                            job["id"] = uuid.uuid4().hex[:12]
+                            job["status"] = "queued"
+                            job["provider_status"] = "QUEUED"
+                            job["video_queued"] = True
+                            job["queue_order"] = next_order
+                            job["queue_slot_created"] = now_ts
+                            job["queue_slot_id"] = job["id"]
+                            should_queue_gpu = True
+                            quota_status = register_billable_job(job, session_id)
                         if self._billable_quota_rejection(quota_status):
                             return
                     else:
                         with _lock_jobs:
                             _jobs[job["id"]] = job
                             save_jobs()
+                    if should_queue_gpu:
+                        return self._send(200, json.dumps({
+                            "job_id": job["id"], "status": "queued",
+                            "generation_backend": "gpu", "queue_position": gpu_pos,
+                        }).encode())
                     threading.Thread(target=run_job, args=(job,), daemon=True).start()
                     return self._send(200, json.dumps({"job_id": job["id"], "status": "running"}).encode())
             # Serialize idempotency admission across all billable routes, then
@@ -7080,17 +7467,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             action = str(body.get("action") or "").strip()
             jid = str(body.get("job_id") or "").strip()
-            if action != "cancel" or not jid:
+            if action not in ("cancel", "cancel_running") or not jid:
                 return self._send(400, json.dumps({"error": "不支持的排队操作"}, ensure_ascii=False).encode())
+            interrupt_job = None
             with _admission_lock, _lock_jobs:
                 job = _jobs.get(jid)
-                if not job or not job.get("creator_queued") or not session_owns_record(session_id, job):
-                    return self._send(404, json.dumps({"error": "排队任务不存在"}, ensure_ascii=False).encode())
-                if job.get("status") != "queued":
-                    return self._send(409, json.dumps({"error": "任务已开始运行或已结束，无法取消排队"}, ensure_ascii=False).encode())
-                job.update(status="cancelled", provider_status="CANCELLED", error=None, cancel_confirmed_at=time.time())
-                _membership.settle(job)
-                save_jobs()
+                if not job or not session_owns_record(session_id, job):
+                    return self._send(404, json.dumps({"error": "任务不存在"}, ensure_ascii=False).encode())
+                if action == "cancel_running":
+                    if job.get("generation_backend") != "gpu":
+                        return self._send(400, json.dumps({"error": "仅支持取消云实例运行中任务"}, ensure_ascii=False).encode())
+                    if job.get("status") not in ("running", "recovering"):
+                        return self._send(409, json.dumps({"error": "任务已结束，无法取消"}, ensure_ascii=False).encode())
+                    job.update(cancel_requested=True, cancel_requested_at=time.time(),
+                               status="cancelled", provider_status="CANCELLED", error=None,
+                               cancel_confirmed_at=time.time())
+                    _membership.settle(job)
+                    save_jobs()
+                    interrupt_job = dict(job)
+                else:
+                    if not job.get("creator_queued"):
+                        return self._send(404, json.dumps({"error": "排队任务不存在"}, ensure_ascii=False).encode())
+                    if job.get("status") != "queued":
+                        return self._send(409, json.dumps({"error": "任务已开始运行或已结束，无法取消排队"}, ensure_ascii=False).encode())
+                    job.update(status="cancelled", provider_status="CANCELLED", error=None, cancel_confirmed_at=time.time())
+                    _membership.settle(job)
+                    save_jobs()
+            if interrupt_job:
+                threading.Thread(target=_interrupt_gpu_comfy, args=(interrupt_job,), daemon=True).start()
+                threading.Thread(target=dispatch_video_queue, daemon=True).start()
             return self._send(200, json.dumps({"ok": True, "job_id": jid}).encode())
         if path == "/api/stocking-generate":
             if not self._auth(): return self._send(401, b'{"error":"unauthorized"}')
@@ -7152,7 +7557,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         root_jid, root_idx = p_jid, p_idx
                         cur_src = p_job
                     waiting_creator = sorted(
-                        (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
+                        (
+                            r for r in _jobs.values()
+                            if r.get("creator_queued") and r.get("status") == "queued"
+                            and r.get("generation_backend", "cloud") == "cloud"
+                        ),
                         key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
                     )
                     own_waiting = sum(1 for r in waiting_creator if session_owns_record(session_id, r))
@@ -7369,26 +7778,38 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._send(409, json.dumps({
                     "error": "client_request_id already used with different request payload",
                 }).encode(), headers=response_headers)
-            should_queue_cloud = False
+            should_queue_backend = False
             waiting_creator = []
             next_order = 1.0
-            if generation_backend == "cloud":
+            if generation_backend in ("cloud", "gpu"):
                 with _lock_jobs:
-                    if any(r.get("generation_backend", "cloud") == "cloud" and r.get("status") == "recovering" for r in _jobs.values()):
-                        return self._send(429, json.dumps({
-                            "error": "云端任务正在恢复中，请稍后再提交",
-                        }, ensure_ascii=False).encode(), headers=response_headers)
-                    waiting_creator = sorted(
-                        (r for r in _jobs.values() if r.get("creator_queued") and r.get("status") == "queued"),
-                        key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
-                    )
+                    if generation_backend == "cloud":
+                        if any(r.get("generation_backend", "cloud") == "cloud" and r.get("status") == "recovering" for r in _jobs.values()):
+                            return self._send(429, json.dumps({
+                                "error": "云端任务正在恢复中，请稍后再提交",
+                            }, ensure_ascii=False).encode(), headers=response_headers)
+                        waiting_creator = sorted(
+                            (
+                                r for r in _jobs.values()
+                                if r.get("creator_queued") and r.get("status") == "queued"
+                                and r.get("generation_backend", "cloud") == "cloud"
+                            ),
+                            key=lambda r: (r.get("queue_order", r.get("created", 0)), r.get("created", 0), r.get("id", "")),
+                        )
+                        used_slots = sum(bool(_cloud_slot_used(r)) for r in _jobs.values())
+                        max_slots = VIDEO_MAX_CONCURRENT
+                        queue_full_msg = "创作排队已满，请等待已有任务完成后再提交"
+                    else:
+                        waiting_creator = _gpu_waiting()
+                        used_slots = sum(bool(_gpu_slot_used(r)) for r in _jobs.values())
+                        max_slots = 1
+                        queue_full_msg = "云实例排队已满，请等待已有任务完成后再提交"
                     own_waiting = sum(1 for r in waiting_creator if session_owns_record(session_id, r))
                     if len(waiting_creator) >= 50 or own_waiting >= 20:
                         return self._send(429, json.dumps({
-                            "error": "创作排队已满，请等待已有任务完成后再提交",
+                            "error": queue_full_msg,
                         }, ensure_ascii=False).encode(), headers=response_headers)
-                    used_cloud = sum(bool(_cloud_slot_used(r)) for r in _jobs.values())
-                    should_queue_cloud = used_cloud >= VIDEO_MAX_CONCURRENT or bool(waiting_creator)
+                    should_queue_backend = used_slots >= max_slots or bool(waiting_creator)
                     next_order = max((float(r.get("queue_order") or 0) for r in waiting_creator), default=0.0) + 1.0
             else:
                 active_id = self._running_job_id(generation_backend)
@@ -7401,10 +7822,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                    "width": width, "height": height, "batch": batch, "hd": hd,
                    "seed": seed, "seed_mode": seed_mode, "loras": loras, "lora_strengths": lora_strengths,
                    "trigger": trigger, "translate": translate,
-                   "status": "queued" if should_queue_cloud else "running",
-                   "provider_status": "QUEUED" if should_queue_cloud else None,
-                   "creator_queued": bool(should_queue_cloud),
-                   "queue_order": next_order if should_queue_cloud else None,
+                   "status": "queued" if should_queue_backend else "running",
+                   "provider_status": "QUEUED" if should_queue_backend else ("GPU_SUBMITTING" if generation_backend == "gpu" else None),
+                   "creator_queued": bool(should_queue_backend),
+                   "queue_order": next_order if should_queue_backend else None,
                    "progress": 0, "progress_pct": 0, "images": [],
                    "prompt_ids": [], "error": None, "elapsed": None,
                    "created": time.time(), "wf_name": w["name"],
@@ -7446,14 +7867,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     })}
             if _membership.enabled or generation_backend in ("cloud", "api"):
                 quota_status = register_billable_job(job, session_id)
-                if (generation_backend == "cloud" and quota_status
-                        and quota_status.get("code") == "concurrency_limit" and not should_queue_cloud):
+                if (generation_backend in ("cloud", "gpu") and quota_status
+                        and quota_status.get("code") == "concurrency_limit" and not should_queue_backend):
                     job["id"] = uuid.uuid4().hex[:12]
                     job["status"] = "queued"
                     job["provider_status"] = "QUEUED"
                     job["creator_queued"] = True
                     job["queue_order"] = next_order
-                    should_queue_cloud = True
+                    should_queue_backend = True
                     quota_status = register_billable_job(job, session_id)
                 if self._billable_quota_rejection(quota_status):
                     return
@@ -7461,7 +7882,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with _lock_jobs:
                     _jobs[job["id"]] = job
                     save_jobs()
-            if should_queue_cloud:
+            if should_queue_backend:
                 return self._send(200, json.dumps({
                     "job_id": job["id"], "status": "queued", "queue_position": len(waiting_creator) + 1,
                 }).encode(), headers=response_headers)

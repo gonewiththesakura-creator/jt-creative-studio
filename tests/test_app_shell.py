@@ -21,7 +21,7 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
     current_source=(ROOT/'server.py').read_text(encoding='utf8')
     def business(source):
         tree=ast.parse(source)
-        queue_functions={'normalize_video_thumbnail','_video_waiting','_cloud_slot_used','dispatch_video_queue',
+        queue_functions={'normalize_video_thumbnail','_video_waiting','_gpu_waiting','_cloud_slot_used','_gpu_slot_used','dispatch_video_queue',
                          'video_queue_loop','video_queue_snapshot','edit_video_queue',
                          'load_jobs','run_job','main','video_redoable','video_redo_draft','clear_video_ui','scoped_history_jobs',
                          # Optional reference wiring and capability checks have dedicated HTTP/runtime tests.
@@ -74,8 +74,10 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          'fetch_preview_and_save','ensure_local_original','submit_job','local_run_image','_wait_progress',
                          '_comfy_upload_stream','comfy_upload_file','comfy_upload_temp_file',
                          '_normalize_gpu_h3_graph','_comfy_wait_history','gpu_prepare_h3_prompt','gpu_run_h3_pose',
+                         '_interrupt_gpu_comfy','_comfy_queue_missing','gpu_build_qwen21_graph','gpu_run_qwen21',
                          'issue_upload_capability'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
+                        'QWEN21_ASPECT_SIZES',
                         '_UNSUPPORTED_VIDEO_MESSAGES','_MP4_CONTAINER_BOXES','_MP4_MAX_BOXES',
                         '_MP4_MAX_DEPTH','_MKV_SCAN_BYTES',
                         # 2026-11-18: key from RUNNINGHUB_API_KEY_FILE then RUNNINGHUB_API_KEY (test_h3_pose_workflow).
@@ -113,7 +115,7 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
     # 2026-11-18: two added H3 pose workflows (owner: 发布); existing entries stay byte-for-byte.
     assert len([w for w in candidate['workflows'] if w['id'] in ('h3_pose_replace','h3_pose_transfer')])==2
     assert len([w for w in candidate['workflows'] if w['id']=='anime_stocking_render'])==1
-    candidate['workflows']=[w for w in candidate['workflows'] if w['id'] not in ('qwen21_wardrobe','h3_remix_full','h3_reference_optimized',
+    candidate['workflows']=[w for w in candidate['workflows'] if w['id'] not in ('qwen21_wardrobe','qwen21_gpu','h3_remix_full','h3_reference_optimized',
                                                                                     'h3_pose','h3_pose_replace','h3_pose_transfer','anime_stocking_render')]
     # 2026-10-20 owner decision: h3_edit_n duration capped at 25 s, the only reviewed change to an existing workflow.
     duration=next(w for w in previous['workflows'] if w['id']=='h3_edit_n')['rh_params']['duration']
