@@ -313,3 +313,13 @@ def test_sketch_repro_cloud_and_gpu_route(tmp_path, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_original_and_sketch_repro_runtime_none_option():
+    style_data_js = (ROOT / "frontend" / "pages" / "creator" / "style-data.js").read_text(encoding="utf-8")
+    promptgen_html = (ROOT / "static" / "promptgen.html").read_text(encoding="utf-8")
+    assert "function withNone(p)" in style_data_js
+    assert "['无（不添加）','']" in style_data_js
+    assert "data.pools=withNone(data.pools)" in style_data_js
+    assert "['无（不添加）','']" in promptgen_html
+    assert (ROOT / "static" / "style-configs.1701e5988310.json").is_file()

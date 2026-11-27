@@ -65,6 +65,7 @@ function setStyleControlsReady(ready){document.querySelectorAll('[data-style],[d
 function scheduleStylePreviewPreload(){}
 const styleLoads=new Map();
 let styleSwitchVersion=0;
+function withNone(p){const o={};for(const[k,a]of Object.entries(p||{}))o[k]=a.some(x=>!x[1])?a:[['无（不添加）',''],...a];return o;}
 async function ensureStyle(id){
 if(STYLE_CONFIGS[id])return STYLE_CONFIGS[id];
 if(id==='sketch_repro'){const base=await ensureStyle('original_sketch');STYLE_CONFIGS[id]={...base,name:'铅绘复刻·原版02双LoRA',short:'铅绘复刻',trigger:'',preview:STYLE_BOOT.sketch_repro?.preview||base.preview,preview_thumb:undefined};return STYLE_CONFIGS[id];}
@@ -72,7 +73,7 @@ if(!STYLE_ASSETS[id])throw Error('画风配置不存在');
 if(!styleLoads.has(id))styleLoads.set(id,fetch(STYLE_ASSETS[id],{cache:'force-cache'}).then(async r=>{
 if(!r.ok)throw Error('画风配置加载失败：HTTP '+r.status);
 const data=await r.json();if(!data?.pools)throw Error('画风配置格式无效');
-STYLE_CONFIGS[id]=data;return data;
+data.pools=withNone(data.pools);STYLE_CONFIGS[id]=data;return data;
 }).catch(error=>{styleLoads.delete(id);throw error}));
 return styleLoads.get(id);
 }
