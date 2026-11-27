@@ -4643,6 +4643,88 @@ def gpu_prepare_h3_prompt(job, w, comfy_url):
         raise RuntimeError(f"提示词自动生成失败：{error}") from error
 
 
+def _split_gpu_h3_segment_graphs(graph):
+    """Split a multi-segment H3 graph into independent single-segment graphs.
+
+    Running all split segments in one ComfyUI prompt keeps the first segment's
+    decoded 121-frame tensor in RAM during the second segment and exceeds 32 GiB
+    RAM (0 Swap). Splitting them into sequential jobs + /free keeps peak RAM bounded.
+    """
+    bases = []
+    b = 100
+    while str(b) in graph and str(b + 10) in graph and (graph[str(b)] or {}).get("class_type") == "VHS_LoadVideo":
+        bases.append(b)
+        b += 100
+    if len(bases) <= 1:
+        return [graph]
+    shared_ids = [
+        nid for nid in graph
+        if nid.isdigit() and int(nid) < 100 and nid not in ("10", "90", "91")
+    ]
+    orig_90 = graph.get("90") or {"class_type": "CreateVideo", "inputs": {"fps": 24.0}}
+    orig_91 = graph.get("91") or {"class_type": "SaveVideo", "inputs": {"format": "mp4", "codec": "h264", "filename_prefix": "JT_H3_pose_split"}}
+    base_prefix = str((orig_91.get("inputs") or {}).get("filename_prefix") or "JT_H3_pose_split")
+    segments = []
+    for idx, base in enumerate(bases):
+        seg = {}
+        for nid in shared_ids:
+            seg[nid] = {**graph[nid], "inputs": dict(graph[nid].get("inputs") or {})}
+        for nid, node in graph.items():
+            if nid.isdigit():
+                val = int(nid)
+                if base <= val < base + 100 and val != base + 11:
+                    seg[nid] = {**node, "inputs": dict(node.get("inputs") or {})}
+        inputs_90 = dict(orig_90.get("inputs") or {})
+        inputs_90["images"] = [str(base + 10), 0]
+        inputs_90["audio"] = [str(base), 2]
+        seg["90"] = {**orig_90, "inputs": inputs_90}
+        inputs_91 = dict(orig_91.get("inputs") or {})
+        inputs_91["filename_prefix"] = f"{base_prefix}_seg{idx + 1}"
+        seg["91"] = {**orig_91, "inputs": inputs_91}
+        segments.append(seg)
+    return segments
+
+
+def _concat_mp4_segments(segment_paths, dest_path):
+    """Concatenate sequential segment MP4 files losslessly via ffmpeg."""
+    dest = pathlib.Path(dest_path)
+    list_file = dest.with_suffix(".concat.txt")
+    part_file = dest.with_suffix(".part.mp4")
+    lines = []
+    for sp in segment_paths:
+        escaped = str(pathlib.Path(sp).resolve()).replace("'", "'\\''")
+        lines.append(f"file '{escaped}'")
+    list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        cmds = [
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart", str(part_file)],
+            ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(list_file), "-c", "copy", "-movflags", "+faststart", str(part_file)],
+        ]
+        last_err = ""
+        ok = False
+        for cmd in cmds:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            except FileNotFoundError as exc:
+                raise RuntimeError("分段视频拼接失败：服务端未安装 ffmpeg") from exc
+            if proc.returncode == 0 and part_file.is_file() and part_file.stat().st_size > 0:
+                ok = True
+                break
+            last_err = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-300:]
+            part_file.unlink(missing_ok=True)
+        if not ok:
+            raise RuntimeError(f"分段视频拼接失败：{last_err}")
+        os.replace(part_file, dest)
+    finally:
+        list_file.unlink(missing_ok=True)
+        part_file.unlink(missing_ok=True)
+        for sp in segment_paths:
+            try:
+                pathlib.Path(sp).unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def gpu_run_h3_pose(job, jobdir, w):
     """Run H3 pose replace/transfer on the cloud GPU ComfyUI instance."""
     comfy_url = _comfy_url_for("gpu")
@@ -4655,31 +4737,75 @@ def gpu_run_h3_pose(job, jobdir, w):
     job["provider_status"] = "GPU_DESCRIBING"
     gpu_prepare_h3_prompt(job, w, comfy_url)
     _free_gpu_comfy_memory(comfy_url)
-    graph = _normalize_gpu_h3_graph(rh_build_h3_pose_graph(job, w), describe=False)
+    full_graph = _normalize_gpu_h3_graph(rh_build_h3_pose_graph(job, w), describe=False)
+    seg_graphs = _split_gpu_h3_segment_graphs(full_graph)
+
+    def _pick_video_item(outputs):
+        candidates = [outputs.get("91")] + [v for k, v in outputs.items() if k != "91"]
+        for node_out in candidates:
+            if not isinstance(node_out, dict):
+                continue
+            for field in ("videos", "gifs", "images"):
+                for item in node_out.get(field) or []:
+                    if not isinstance(item, dict) or not item.get("filename"):
+                        continue
+                    fname = str(item["filename"]).lower()
+                    kind = str((item.get("metadata") or {}).get("kind") or "").lower()
+                    if kind == "video" or fname.endswith((".mp4", ".mov", ".webm", ".mkv", ".avi")):
+                        return item
+        return None
+
+    if len(seg_graphs) > 1:
+        seg_files = []
+        total_segs = len(seg_graphs)
+        for idx, seg_graph in enumerate(seg_graphs):
+            if job.get("cancel_requested"):
+                raise ProviderTaskCancelled("用户已取消云实例任务")
+            p_start = 15 + int(77 * idx / total_segs)
+            p_end = 15 + int(77 * (idx + 1) / total_segs)
+            pid = submit_job({"prompt": seg_graph}, comfy_url=comfy_url)
+            job["prompt_ids"].append(pid)
+            job["comfy_prompt_id"] = pid
+            job["provider_status"] = f"GPU_RUNNING_SEG_{idx + 1}_{total_segs}"
+            job["progress_pct"] = max(int(job.get("progress_pct") or 0), p_start)
+            outputs = _comfy_wait_history(job, pid, comfy_url, timeout=2400, progress_start=p_start, progress_end=p_end)
+            video_item = _pick_video_item(outputs)
+            if not video_item:
+                raise RuntimeError(f"云 GPU 实例第 {idx + 1}/{total_segs} 段未返回视频输出")
+            seg_path = jobdir / f"_seg_{idx + 1}.mp4"
+            seg_part = seg_path.with_suffix(".mp4.part")
+            seg_part.write_bytes(http_bytes(_comfy_view_url(video_item, comfy_url=comfy_url), timeout=300))
+            seg_part.replace(seg_path)
+            seg_files.append(seg_path)
+            _free_gpu_comfy_memory(comfy_url)
+        job["provider_finished"] = time.time()
+        job["provider_status"] = "RESULT_DOWNLOADING"
+        job["progress_pct"] = 95
+        safe_name = safe_output_filename(f"JT_H3_pose_split_{job['id']}.mp4")
+        dest = jobdir / safe_name
+        _concat_mp4_segments(seg_files, dest)
+        job["images"] = [{
+            "url": f"/api/image/{job['id']}/{safe_name}",
+            "file": safe_name,
+            "file_type": "video/mp4",
+            "type": "video",
+            "size": dest.stat().st_size,
+            "remote": False,
+            "archive_status": "ready",
+            "stage_label": "云实例",
+        }]
+        job["download_finished"] = time.time()
+        job["progress_pct"] = 100
+        return job["images"]
+
+    graph = seg_graphs[0]
     pid = submit_job({"prompt": graph}, comfy_url=comfy_url)
     job["prompt_ids"].append(pid)
     job["comfy_prompt_id"] = pid
     job["provider_status"] = "GPU_RUNNING"
     job["progress_pct"] = max(int(job.get("progress_pct") or 0), 15)
     outputs = _comfy_wait_history(job, pid, comfy_url, timeout=2400, progress_start=15, progress_end=92)
-    video_item = None
-    candidates = [outputs.get("91")] + [v for k, v in outputs.items() if k != "91"]
-    for node_out in candidates:
-        if not isinstance(node_out, dict):
-            continue
-        for field in ("videos", "gifs", "images"):
-            for item in node_out.get(field) or []:
-                if not isinstance(item, dict) or not item.get("filename"):
-                    continue
-                fname = str(item["filename"]).lower()
-                kind = str((item.get("metadata") or {}).get("kind") or "").lower()
-                if kind == "video" or fname.endswith((".mp4", ".mov", ".webm", ".mkv", ".avi")):
-                    video_item = item
-                    break
-            if video_item:
-                break
-        if video_item:
-            break
+    video_item = _pick_video_item(outputs)
     if not video_item:
         raise RuntimeError("云 GPU 实例未返回视频输出")
     job["provider_finished"] = time.time()

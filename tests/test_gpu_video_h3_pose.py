@@ -473,3 +473,70 @@ def test_admin_only_gpu_direct_upload_ticket_and_complete(monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_gpu_h3_split_runs_sequential_segments_and_frees_memory(tmp_path, monkeypatch):
+    import h3_pose_workflow as h3
+    m = _load_server()
+    monkeypatch.setattr(m, "GPU_COMFY_URL", "http://127.0.0.1:28198")
+    monkeypatch.setattr(m, "_gpu_runtime_config", {})
+    monkeypatch.setattr(m, "save_jobs", lambda: None)
+
+    job = {
+        "id": "h3split01",
+        "workflow": "h3_pose",
+        "generation_backend": "gpu",
+        "prompt": "",
+        "h3_prompt": "subject_definitions:\n<Picture 1> test\nsummary:\ntest\nretention_analysis:\ntest\ndetailed_description:\ntest",
+        "prompt_ids": [],
+        "provider_media": {"source_video": "src.mp4", "person_image": "person.png"},
+        "params": {
+            "keep_background": True, "mode": "split", "duration": 10.1,
+            "width": 640, "height": 1152, "seed": 42, "control_strength": 0.8,
+        },
+        "progress_pct": 0,
+    }
+    full_graph = m._normalize_gpu_h3_graph(m.rh_build_h3_pose_graph(job, m.WORKFLOWS["h3_pose"]), describe=False)
+    segs = m._split_gpu_h3_segment_graphs(full_graph)
+    assert len(segs) == 2
+    assert "10" not in segs[0] and "200" not in segs[0] and "211" not in segs[0]
+    assert segs[0]["90"]["inputs"]["images"] == ["110", 0] and segs[0]["90"]["inputs"]["audio"] == ["100", 2]
+    assert "10" not in segs[1] and "100" not in segs[1] and "211" not in segs[1]
+    assert segs[1]["90"]["inputs"]["images"] == ["210", 0] and segs[1]["90"]["inputs"]["audio"] == ["200", 2]
+
+    calls = []
+    submitted_graphs = []
+    concat_calls = []
+
+    monkeypatch.setattr(m, "_free_gpu_comfy_memory", lambda url: calls.append(("free", url)))
+    monkeypatch.setattr(m, "gpu_prepare_h3_prompt", lambda j, w, url: j.update({"h3_prompt": "subject_definitions:\n<Picture 1> test\nsummary:\ntest\nretention_analysis:\ntest\ndetailed_description:\ntest"}))
+
+    def fake_submit(payload, comfy_url=None):
+        pid = f"pid-{len(submitted_graphs) + 1}"
+        submitted_graphs.append(payload["prompt"])
+        calls.append(("submit", pid))
+        return pid
+
+    def fake_wait(j, pid, comfy_url, **kw):
+        calls.append(("wait", pid))
+        return {"91": {"videos": [{"filename": f"{pid}.mp4", "subfolder": "", "type": "output"}]}}
+
+    monkeypatch.setattr(m, "submit_job", fake_submit)
+    monkeypatch.setattr(m, "_comfy_wait_history", fake_wait)
+    monkeypatch.setattr(m, "http_bytes", lambda url, timeout=300: b"FAKE_MP4_" + url.encode())
+
+    def fake_concat(seg_paths, dest_path):
+        concat_calls.append((list(seg_paths), dest_path))
+        Path(dest_path).write_bytes(b"STITCHED_MP4")
+
+    monkeypatch.setattr(m, "_concat_mp4_segments", fake_concat)
+
+    jobdir = tmp_path / "h3split01"
+    imgs = m.gpu_run_h3_pose(job, jobdir, m.WORKFLOWS["h3_pose"])
+
+    assert len(submitted_graphs) == 2
+    assert len(concat_calls) == 1 and len(concat_calls[0][0]) == 2
+    assert calls.count(("free", "http://127.0.0.1:28198")) == 4  # pre-describe, post-describe, post-seg1, post-seg2
+    assert imgs[0]["file"] == "JT_H3_pose_split_h3split01.mp4"
+    assert imgs[0]["size"] == len(b"STITCHED_MP4")
+    assert job["progress_pct"] == 100

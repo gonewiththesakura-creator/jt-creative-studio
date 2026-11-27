@@ -78,6 +78,7 @@ def test_packaging_preserves_business_functions_and_backend_contracts():
                          'http_json','http_bytes','_parse_gpu_paste','_validate_gpu_url','_load_gpu_runtime_config',
                          '_save_gpu_runtime_config','_effective_gpu_comfy_url','_effective_gpu_token',
                          '_effective_gpu_direct_upload_url','_gpu_auth_headers','_public_gpu_config','_probe_gpu_connection',
+                         '_split_gpu_h3_segment_graphs','_concat_mp4_segments',
                          'issue_upload_capability'}
         excluded_names={'SHOWCASE_DIR','SHOWCASE_MAX_IMAGE_BYTES','SHOWCASE_TYPES','_lock_showcase','LIBRARY_SCOPES','VIDEO_QUEUE_LIMIT','VIDEO_QUEUE_SESSION_LIMIT','REJECTED_VIDEO_CODECS',
                         'QWEN21_ASPECT_SIZES',
